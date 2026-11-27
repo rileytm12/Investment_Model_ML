@@ -30,7 +30,7 @@ VOLATILITY_WINDOW = 20
 ADF_WINDOW = 60
 ADF_STEP = 5
 
-# Target Definition (e.g., 2-day / ~48h-style daily bar horizon & 1.25% move threshold)
+# Target Definition (2-day forward horizon & 1.25% rebound threshold)
 FORWARD_DAYS = 2
 TARGET_RETURN_THRESHOLD = 0.0125
 

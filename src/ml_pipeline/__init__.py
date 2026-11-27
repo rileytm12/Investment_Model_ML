@@ -1,1 +1,1 @@
-"""Machine learning feature, regime, and dataset pipeline."""
+"""Historical market data fetching, feature engineering, and regime labeling package."""
