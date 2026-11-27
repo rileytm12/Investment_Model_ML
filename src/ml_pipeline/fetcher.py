@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import pandas as pd
+from alpaca.data.enums import DataFeed
 from alpaca.data.historical import StockHistoricalDataClient
 from alpaca.data.requests import StockBarsRequest
 from alpaca.data.timeframe import TimeFrame
@@ -13,10 +14,15 @@ class AlpacaBarFetcher:
         self.client = StockHistoricalDataClient(api_key, secret_key)
         RAW_DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-    def fetch_bars(self, symbols: list[str], lookback_years: int = 10, batch_size: int = 15) -> dict[str, pd.DataFrame]:
+    def fetch_bars(
+        self,
+        symbols: list[str],
+        lookback_years: int = 10,
+        batch_size: int = 15,
+    ) -> dict[str, pd.DataFrame]:
         all_syms = list(dict.fromkeys([BENCHMARK_SYMBOL] + symbols))
-        start_dt = datetime.now(timezone.utc) - timedelta(days=int(lookback_years * 365.25))
-        end_dt = datetime.now(timezone.utc)
+        end_dt = datetime.now(timezone.utc) - timedelta(minutes=20)
+        start_dt = end_dt - timedelta(days=int(lookback_years * 365.25))
 
         frames: dict[str, pd.DataFrame] = {}
         for i in range(0, len(all_syms), batch_size):
@@ -26,6 +32,7 @@ class AlpacaBarFetcher:
                 timeframe=TimeFrame.Day,
                 start=start_dt,
                 end=end_dt,
+                feed=DataFeed.IEX,
             )
             df = self.client.get_stock_bars(req).df
             if df.empty:
