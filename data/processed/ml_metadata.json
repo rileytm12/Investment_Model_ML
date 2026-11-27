@@ -1,0 +1,103 @@
+{
+  "created_at_utc": "2026-11-27T20:26:08.589484+00:00",
+  "total_samples": 34791,
+  "symbols": [
+    "AAPL",
+    "ABT",
+    "BRK.B",
+    "COST",
+    "CSCO",
+    "CVX",
+    "DUK",
+    "HON",
+    "IBM",
+    "JNJ",
+    "KO",
+    "MA",
+    "MRK",
+    "MSFT",
+    "NEE",
+    "PEP",
+    "PG",
+    "PGR",
+    "SO",
+    "TMO",
+    "UNP",
+    "V",
+    "WM",
+    "WMT",
+    "XOM"
+  ],
+  "date_range": [
+    "2021-05-10",
+    "2026-11-24"
+  ],
+  "feature_order": [
+    "return_1d",
+    "return_2d",
+    "volatility_20d",
+    "dist_sma_20",
+    "dist_sma_60",
+    "dist_sma_200",
+    "z_score_20",
+    "z_score_60",
+    "volume_z_20",
+    "beta_90d",
+    "rel_strength_20d",
+    "adf_pvalue_60d",
+    "spy_spread_200",
+    "spy_vol_20d",
+    "market_regime_id"
+  ],
+  "scaler_mean": {
+    "return_1d": 0.00039949960774639736,
+    "return_2d": 0.0007940974478375153,
+    "volatility_20d": 0.20657352232908024,
+    "dist_sma_20": 0.0031380690809620624,
+    "dist_sma_60": 0.010437527831430897,
+    "dist_sma_200": 0.036934017078290166,
+    "z_score_20": 0.16060584310732648,
+    "z_score_60": 0.2645673979823595,
+    "volume_z_20": 0.012215975080062919,
+    "beta_90d": 0.591888433501639,
+    "rel_strength_20d": 0.0008201002345532456,
+    "adf_pvalue_60d": 0.49658573667802763,
+    "spy_spread_200": 0.04516852307109854,
+    "spy_vol_20d": 0.15436945341187408
+  },
+  "scaler_scale": {
+    "return_1d": 0.014435432996000627,
+    "return_2d": 0.020461343433036988,
+    "volatility_20d": 0.09984059680170217,
+    "dist_sma_20": 0.035611430899607145,
+    "dist_sma_60": 0.05941882532287331,
+    "dist_sma_200": 0.10162684400328308,
+    "z_score_20": 1.3069701039262518,
+    "z_score_60": 1.3494487272409623,
+    "volume_z_20": 1.0419117069431563,
+    "beta_90d": 0.3501985796453567,
+    "rel_strength_20d": 0.05968018464637032,
+    "adf_pvalue_60d": 0.3007237885268838,
+    "spy_spread_200": 0.07274413800191722,
+    "spy_vol_20d": 0.06224634817482791
+  },
+  "splits": {
+    "train": {
+      "samples": 24316,
+      "pos_rate": 0.2413
+    },
+    "val": {
+      "samples": 5225,
+      "pos_rate": 0.2427
+    },
+    "test": {
+      "samples": 5250,
+      "pos_rate": 0.2968
+    }
+  },
+  "regime_counts": {
+    "bull": 18685,
+    "neutral": 11250,
+    "bear": 4856
+  }
+}
