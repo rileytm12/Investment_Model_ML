@@ -3,7 +3,7 @@ import json
 import joblib
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingClassifier
-from sklearn.metrics import roc_auc_score, log_loss
+from sklearn.metrics import log_loss, roc_auc_score
 
 
 def load_splits(processed_dir: Path):
@@ -27,6 +27,8 @@ def train_challenger(
     X_train, X_val = data["X_train"], data["X_val"]
     y_train, y_val = data["y_train"], data["y_val"]
 
+    feature_names = meta.get("feature_names") or [f"f_{i}" for i in range(X_train.shape[1])]
+
     # Recency sample weighting so newer market regimes carry higher priority
     n_train = len(X_train)
     sample_weight = np.linspace(0.5, 1.5, n_train)
@@ -49,7 +51,7 @@ def train_challenger(
         "val_log_loss": float(log_loss(y_val, val_probs, labels=[0, 1])),
         "train_samples": int(n_train),
         "val_samples": int(len(X_val)),
-        "feature_names": meta.get("feature_names", []),
+        "feature_names": feature_names,
     }
 
     joblib.dump(model, out_path / "model.joblib")
