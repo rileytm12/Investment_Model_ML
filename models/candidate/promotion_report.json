@@ -1,0 +1,29 @@
+{
+  "promoted": false,
+  "reason": "Initial candidate did not meet baseline win-rate, expectancy, or drawdown gates.",
+  "candidate_eval": {
+    "split": "test",
+    "total_signals": 20,
+    "win_rate": 0.4,
+    "expectancy": -0.0003999999999999989,
+    "cumulative_return": -0.008919839417597109,
+    "max_drawdown": 0.057338811260812736,
+    "by_regime": {
+      "bear": {
+        "trades": 0,
+        "win_rate": 0.0,
+        "avg_return": 0.0
+      },
+      "neutral": {
+        "trades": 20,
+        "win_rate": 0.4,
+        "avg_return": -0.0003999999999999989
+      },
+      "bull": {
+        "trades": 0,
+        "win_rate": 0.0,
+        "avg_return": 0.0
+      }
+    }
+  }
+}
