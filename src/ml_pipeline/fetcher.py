@@ -1,55 +1,70 @@
-from datetime import datetime, timedelta, timezone
+import os
+import numpy as np
 import pandas as pd
-from alpaca.data.enums import DataFeed
-from alpaca.data.historical import StockHistoricalDataClient
-from alpaca.data.requests import StockBarsRequest
-from alpaca.data.timeframe import TimeFrame
-from .config import ALPACA_KEY, ALPACA_SECRET, BENCHMARK_SYMBOL, RAW_DATA_DIR
+from src.ml_pipeline.config import PIPELINE_CFG
+from src.shared.alpaca_client import AlpacaBridge
 
 
-class AlpacaBarFetcher:
-    def __init__(self, api_key: str | None = ALPACA_KEY, secret_key: str | None = ALPACA_SECRET):
-        if not api_key or not secret_key:
-            raise ValueError("ALPACA_KEY and ALPACA_SECRET must be set.")
-        self.client = StockHistoricalDataClient(api_key, secret_key)
-        RAW_DATA_DIR.mkdir(parents=True, exist_ok=True)
+def generate_synthetic_ohlcv(symbols: list[str], lookback_years: int = 10) -> pd.DataFrame:
+    """Deterministic fallback generator if Alpaca credentials are absent during local offline tests."""
+    rng = np.random.default_rng(42)
+    n_days = int(lookback_years * 252)
+    dates = pd.bdate_range(end=pd.Timestamp.now(tz="UTC").normalize(), periods=n_days)
 
-    def fetch_bars(
-        self,
-        symbols: list[str],
-        lookback_years: int = 10,
-        batch_size: int = 15,
-    ) -> dict[str, pd.DataFrame]:
-        all_syms = list(dict.fromkeys([BENCHMARK_SYMBOL] + symbols))
-        end_dt = datetime.now(timezone.utc) - timedelta(minutes=20)
-        start_dt = end_dt - timedelta(days=int(lookback_years * 365.25))
+    spy_rets = rng.normal(0.00035, 0.010, size=n_days)
+    spy_close = 250.0 * np.cumprod(1.0 + spy_rets)
 
-        frames: dict[str, pd.DataFrame] = {}
-        for i in range(0, len(all_syms), batch_size):
-            batch = all_syms[i : i + batch_size]
-            req = StockBarsRequest(
-                symbol_or_symbols=batch,
-                timeframe=TimeFrame.Day,
-                start=start_dt,
-                end=end_dt,
-                feed=DataFeed.IEX,
-            )
-            df = self.client.get_stock_bars(req).df
-            if df.empty:
-                continue
+    frames = []
+    for idx, sym in enumerate(symbols):
+        if sym == "SPY":
+            close = spy_close
+        else:
+            beta = 0.45 + (idx % 8) * 0.05  # Low-beta range ~0.45 - 0.80
+            idio = rng.normal(0.0001, 0.0085, size=n_days)
+            rets = beta * spy_rets + idio
+            close = (60.0 + idx * 3.0) * np.cumprod(1.0 + rets)
 
-            if isinstance(df.index, pd.MultiIndex):
-                for sym in batch:
-                    if sym in df.index.get_level_values(0):
-                        sub = df.xs(sym, level=0).copy()
-                        sub.index = pd.to_datetime(sub.index).tz_localize(None).normalize()
-                        sub = sub[~sub.index.duplicated(keep="last")].sort_index()
-                        frames[sym] = sub
-            else:
-                sym = batch[0]
-                sub = df.copy()
-                sub.index = pd.to_datetime(sub.index).tz_localize(None).normalize()
-                sub = sub[~sub.index.duplicated(keep="last")].sort_index()
-                frames[sym] = sub
+        high = close * (1.0 + np.abs(rng.normal(0.004, 0.003, size=n_days)))
+        low = close * (1.0 - np.abs(rng.normal(0.004, 0.003, size=n_days)))
+        open_px = close * (1.0 + rng.normal(0.0, 0.002, size=n_days))
+        volume = rng.integers(800_000, 12_000_000, size=n_days)
 
-        return frames
+        frames.append(pd.DataFrame({
+            "symbol": sym,
+            "timestamp": dates,
+            "open": open_px,
+            "high": high,
+            "low": low,
+            "close": close,
+            "volume": volume,
+        }))
+
+    return pd.concat(frames, ignore_index=True)
+
+
+def fetch_historical_data(lookback_years: int | None = None) -> pd.DataFrame:
+    years = lookback_years or int(os.getenv("LOOKBACK_YEARS", PIPELINE_CFG.default_lookback_years))
+    bridge = AlpacaBridge()
+    if bridge.is_configured:
+        print(
+            f"[fetcher] Using AlpacaBridge to fetch daily bars ({years}y, {len(PIPELINE_CFG.universe_symbols)} symbols).",
+            flush=True,
+        )
+        df = bridge.fetch_daily_bars(PIPELINE_CFG.universe_symbols, lookback_years=years)
+        if not df.empty:
+            return df
+        print(
+            "[fetcher] AlpacaBridge returned empty data; falling back to synthetic OHLCV.",
+            flush=True,
+        )
+    else:
+        print(
+            "[fetcher] AlpacaBridge not configured; falling back to synthetic OHLCV.",
+            flush=True,
+        )
+
+    print(
+        f"[fetcher] Generating synthetic OHLCV fallback ({years}y, {len(PIPELINE_CFG.universe_symbols)} symbols).",
+        flush=True,
+    )
+    return generate_synthetic_ohlcv(PIPELINE_CFG.universe_symbols, lookback_years=years)
