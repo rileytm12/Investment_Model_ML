@@ -1,66 +1,141 @@
-import os
-from pathlib import Path
-from dotenv import load_dotenv
+from datetime import datetime, timedelta, timezone
+import numpy as np
+import pandas as pd
+from .config import (
+    ALPACA_KEY,
+    ALPACA_SECRET,
+    BENCHMARK_SYMBOL,
+    DEFAULT_SYMBOLS,
+    LOOKBACK_YEARS,
+)
 
-load_dotenv()
 
-ALPACA_KEY = os.getenv("ALPACA_KEY")
-ALPACA_SECRET = os.getenv("ALPACA_SECRET")
-LOOKBACK_YEARS = int(os.getenv("LOOKBACK_YEARS", "10"))
+def generate_synthetic_ohlcv(
+    symbols: list[str] | None = None,
+    lookback_years: int = LOOKBACK_YEARS,
+) -> pd.DataFrame:
+    """Deterministic fallback generator when Alpaca credentials are unavailable or return no bars."""
+    syms = list(symbols or DEFAULT_SYMBOLS)
+    if BENCHMARK_SYMBOL not in syms:
+        syms = [BENCHMARK_SYMBOL] + syms
 
-BASE_DIR = Path(__file__).resolve().parents[2]
-RAW_DATA_DIR = BASE_DIR / "data" / "raw"
-PROCESSED_DATA_DIR = BASE_DIR / "data" / "processed"
+    rng = np.random.default_rng(42)
+    n_days = max(int(lookback_years * 252), 252)
+    dates = pd.bdate_range(end=datetime.now(timezone.utc).date(), periods=n_days)
 
-BENCHMARK_SYMBOL = "SPY"
+    bench_rets = rng.normal(0.00035, 0.010, size=n_days)
+    bench_close = 250.0 * np.cumprod(1.0 + bench_rets)
 
-# Low-beta / defensive + core large-cap equities across sectors
-DEFAULT_SYMBOLS = [
-    "PG", "KO", "PEP", "WMT", "COST", "JNJ", "MRK", "ABT", "TMO",
-    "DUK", "SO", "NEE", "XOM", "CVX", "WM", "HON", "UNP", "BRK.B",
-    "MSFT", "AAPL", "IBM", "CSCO", "V", "MA", "PGR"
-]
+    frames = []
+    for idx, sym in enumerate(syms):
+        if sym == BENCHMARK_SYMBOL:
+            close = bench_close
+        else:
+            beta = 0.45 + (idx % 8) * 0.05
+            idio = rng.normal(0.0001, 0.0085, size=n_days)
+            rets = beta * bench_rets + idio
+            close = (60.0 + idx * 3.0) * np.cumprod(1.0 + rets)
 
-# Feature & Indicator Windows
-SMA_SHORT_WINDOW = 20
-SMA_MEDIUM_WINDOW = 60
-SMA_LONG_WINDOW = 200
-BETA_WINDOW = 90
-VOLATILITY_WINDOW = 20
-ADF_WINDOW = 60
-ADF_STEP = 5
+        high = close * (1.0 + np.abs(rng.normal(0.004, 0.003, size=n_days)))
+        low = close * (1.0 - np.abs(rng.normal(0.004, 0.003, size=n_days)))
+        open_px = close * (1.0 + rng.normal(0.0, 0.002, size=n_days))
+        volume = rng.integers(800_000, 12_000_000, size=n_days)
 
-# Target Definition (2-day forward horizon & 1.25% rebound threshold)
-FORWARD_DAYS = 2
-TARGET_RETURN_THRESHOLD = 0.0125
+        frames.append(
+            pd.DataFrame(
+                {
+                    "symbol": sym,
+                    "timestamp": dates,
+                    "open": open_px,
+                    "high": high,
+                    "low": low,
+                    "close": close,
+                    "volume": volume,
+                }
+            )
+        )
 
-# Benchmark Regime Thresholds (backward-looking on SPY)
-BULL_SPREAD_200 = 0.02
-BEAR_SPREAD_200 = -0.02
-BEAR_DRAWDOWN_252 = -0.10
-BULL_MOM_60 = 0.03
+    return pd.concat(frames, ignore_index=True)
 
-# Chronological Splits (strictly ordered in time to prevent leakage)
-TRAIN_RATIO = 0.70
-VAL_RATIO = 0.15
-TEST_RATIO = 0.15
 
-FEATURE_COLUMNS = [
-    "return_1d",
-    "return_2d",
-    "volatility_20d",
-    "dist_sma_20",
-    "dist_sma_60",
-    "dist_sma_200",
-    "z_score_20",
-    "z_score_60",
-    "volume_z_20",
-    "beta_90d",
-    "rel_strength_20d",
-    "adf_pvalue_60d",
-    "spy_spread_200",
-    "spy_vol_20d",
-    "market_regime_id",
-]
+class AlpacaBarFetcher:
+    def __init__(
+        self,
+        api_key: str | None = ALPACA_KEY,
+        secret_key: str | None = ALPACA_SECRET,
+        lookback_years: int = LOOKBACK_YEARS,
+    ) -> None:
+        self.api_key = api_key
+        self.secret_key = secret_key
+        self.lookback_years = lookback_years
 
-TARGET_COLUMN = "target_rebound"
+    @property
+    def is_configured(self) -> bool:
+        return bool(self.api_key and self.secret_key)
+
+    def fetch_bars(
+        self,
+        symbols: list[str] | None = None,
+        lookback_years: int | None = None,
+    ) -> pd.DataFrame:
+        years = lookback_years or self.lookback_years
+        syms = list(symbols or DEFAULT_SYMBOLS)
+        if BENCHMARK_SYMBOL not in syms:
+            syms = [BENCHMARK_SYMBOL] + syms
+
+        if self.is_configured:
+            try:
+                from alpaca.data.enums import DataFeed
+                from alpaca.data.historical import StockHistoricalDataClient
+                from alpaca.data.requests import StockBarsRequest
+                from alpaca.data.timeframe import TimeFrame
+
+                print(
+                    f"[fetcher] Using Alpaca StockHistoricalDataClient to fetch daily bars ({years}y, {len(syms)} symbols).",
+                    flush=True,
+                )
+                client = StockHistoricalDataClient(self.api_key, self.secret_key)
+                end_dt = datetime.now(timezone.utc)
+                start_dt = end_dt - timedelta(days=int(years * 365.25))
+                request = StockBarsRequest(
+                    symbol_or_symbols=syms,
+                    timeframe=TimeFrame.Day,
+                    start=start_dt,
+                    end=end_dt,
+                    feed=DataFeed.IEX,
+                )
+                bars = client.get_stock_bars(request)
+                df = bars.df.reset_index() if hasattr(bars, "df") and not bars.df.empty else pd.DataFrame()
+                if not df.empty:
+                    df["symbol"] = df["symbol"].astype(str)
+                    df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True).dt.tz_localize(None)
+                    return df[["symbol", "timestamp", "open", "high", "low", "close", "volume"]]
+
+                print(
+                    "[fetcher] Alpaca returned empty bar data; falling back to synthetic OHLCV.",
+                    flush=True,
+                )
+            except Exception as exc:
+                print(
+                    f"[fetcher] Alpaca fetch failed ({exc}); falling back to synthetic OHLCV.",
+                    flush=True,
+                )
+        else:
+            print(
+                "[fetcher] Alpaca credentials not configured (ALPACA_KEY / ALPACA_SECRET missing); falling back to synthetic OHLCV.",
+                flush=True,
+            )
+
+        print(
+            f"[fetcher] Generating synthetic OHLCV fallback ({years}y, {len(syms)} symbols).",
+            flush=True,
+        )
+        return generate_synthetic_ohlcv(symbols=syms, lookback_years=years)
+
+
+def fetch_historical_data(
+    symbols: list[str] | None = None,
+    lookback_years: int | None = None,
+) -> pd.DataFrame:
+    fetcher = AlpacaBarFetcher(lookback_years=lookback_years or LOOKBACK_YEARS)
+    return fetcher.fetch_bars(symbols=symbols, lookback_years=lookback_years)
