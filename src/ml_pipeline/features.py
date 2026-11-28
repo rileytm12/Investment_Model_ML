@@ -29,7 +29,7 @@ class MLFeatureBuilder:
             if np.isnan(seg).any() or np.std(seg) == 0.0:
                 continue
             try:
-                pvals.iloc[idx] = float(adfuller(seg, autolag="AIC")[1])
+                pvals.iloc[idx] = float(adfuller(seg, autolag="AIC", result_object=False)[1])
             except Exception:
                 continue
         return pvals.ffill(limit=step)
@@ -39,12 +39,12 @@ class MLFeatureBuilder:
         out = pd.DataFrame(index=df.index)
         close = df["close"].astype(float)
         vol = df["volume"].astype(float)
-        b_close = bench_df["close"].astype(float)
+        b_close = bench_df["close"].astype(float).reindex(df.index)
 
         out["symbol"] = symbol
         out["close"] = close
-        out["return_1d"] = close.pct_change(1)
-        out["return_2d"] = close.pct_change(2)
+        out["return_1d"] = close.pct_change(1, fill_method=None)
+        out["return_2d"] = close.pct_change(2, fill_method=None)
         out["volatility_20d"] = out["return_1d"].rolling(VOLATILITY_WINDOW).std() * np.sqrt(252)
 
         sma20 = close.rolling(SMA_SHORT_WINDOW).mean()
@@ -64,7 +64,13 @@ class MLFeatureBuilder:
         vol_std20 = vol.rolling(SMA_SHORT_WINDOW).std().replace(0.0, np.nan)
         out["volume_z_20"] = (vol - vol_mean20) / vol_std20
 
-        out["beta_90d"] = cls.rolling_beta(out["return_1d"], b_close.pct_change(1), BETA_WINDOW)
-        out["rel_strength_20d"] = close.pct_change(20) - b_close.pct_change(20).reindex(close.index)
+        out["beta_90d"] = cls.rolling_beta(
+            out["return_1d"],
+            b_close.pct_change(1, fill_method=None),
+            BETA_WINDOW,
+        )
+        out["rel_strength_20d"] = close.pct_change(20, fill_method=None) - b_close.pct_change(
+            20, fill_method=None
+        )
         out["adf_pvalue_60d"] = cls.rolling_adf_pvalue(close, ADF_WINDOW, ADF_STEP)
         return out
