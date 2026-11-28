@@ -1,6 +1,6 @@
 {
-  "val_roc_auc": 0.5712669079034957,
-  "val_log_loss": 0.5548339687359679,
+  "val_roc_auc": 0.574374446434821,
+  "val_log_loss": 0.5515570106518629,
   "train_samples": 24316,
   "val_samples": 5225,
   "feature_names": []
