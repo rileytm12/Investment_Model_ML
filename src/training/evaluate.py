@@ -25,7 +25,8 @@ def evaluate_model(
     probs = model.predict_proba(X)[:, 1]
     round_trip_cost = (fee_bps * 2.0) / 10000.0
 
-    entered = (probs >= STRATEGY_CFG.min_entry_probability) & np.isin(regimes, STRATEGY_CFG.allowed_entry_regimes)
+    in_allowed_regime = np.isin(regimes, STRATEGY_CFG.allowed_entry_regimes)
+    entered = (probs >= STRATEGY_CFG.min_entry_probability) & in_allowed_regime
     trade_returns = []
 
     for take_trade, raw_ret in zip(entered, realized_ret):
@@ -49,7 +50,10 @@ def evaluate_model(
     for code, name in STRATEGY_CFG.regime_map.items():
         mask = entered & (regimes == code)
         if np.any(mask):
-            r_rets = np.clip(realized_ret[mask], -STRATEGY_CFG.stop_loss_pct, STRATEGY_CFG.target_profit_max) - round_trip_cost
+            r_rets = (
+                np.clip(realized_ret[mask], -STRATEGY_CFG.stop_loss_pct, STRATEGY_CFG.target_profit_max)
+                - round_trip_cost
+            )
             regime_breakdown[name] = {
                 "trades": int(np.sum(mask)),
                 "win_rate": float(np.mean(r_rets > 0)),
@@ -57,6 +61,8 @@ def evaluate_model(
             }
         else:
             regime_breakdown[name] = {"trades": 0, "win_rate": 0.0, "avg_return": 0.0}
+
+    allowed_probs = probs[in_allowed_regime] if np.any(in_allowed_regime) else probs
 
     return {
         "split": split_prefix,
@@ -66,4 +72,11 @@ def evaluate_model(
         "cumulative_return": float(cum_curve[-1] - 1.0),
         "max_drawdown": float(abs(np.min(drawdowns))) if len(drawdowns) > 0 else 0.0,
         "by_regime": regime_breakdown,
+        "prob_diagnostics": {
+            "min_entry_probability": float(STRATEGY_CFG.min_entry_probability),
+            "allowed_regime_rows": int(np.sum(in_allowed_regime)),
+            "max_prob": float(np.max(allowed_probs)) if len(allowed_probs) else 0.0,
+            "p95_prob": float(np.percentile(allowed_probs, 95)) if len(allowed_probs) else 0.0,
+            "p99_prob": float(np.percentile(allowed_probs, 99)) if len(allowed_probs) else 0.0,
+        },
     }
