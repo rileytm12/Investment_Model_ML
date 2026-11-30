@@ -1,57 +1,70 @@
+import os
+import numpy as np
+import pandas as pd
+from src.ml_pipeline.config import PIPELINE_CFG
+from src.shared.alpaca_client import AlpacaBridge
 
-from pathlib import Path
-import json
+
+def generate_synthetic_ohlcv(symbols: list[str], lookback_years: int = 10) -> pd.DataFrame:
+    """Deterministic fallback generator if Alpaca credentials are absent during local offline tests."""
+    rng = np.random.default_rng(42)
+    n_days = int(lookback_years * 252)
+    dates = pd.bdate_range(end=pd.Timestamp.now(tz="UTC").normalize(), periods=n_days)
+
+    spy_rets = rng.normal(0.00035, 0.010, size=n_days)
+    spy_close = 250.0 * np.cumprod(1.0 + spy_rets)
+
+    frames = []
+    for idx, sym in enumerate(symbols):
+        if sym == "SPY":
+            close = spy_close
+        else:
+            beta = 0.45 + (idx % 8) * 0.05  # Low-beta range ~0.45 - 0.80
+            idio = rng.normal(0.0001, 0.0085, size=n_days)
+            rets = beta * spy_rets + idio
+            close = (60.0 + idx * 3.0) * np.cumprod(1.0 + rets)
+
+        high = close * (1.0 + np.abs(rng.normal(0.004, 0.003, size=n_days)))
+        low = close * (1.0 - np.abs(rng.normal(0.004, 0.003, size=n_days)))
+        open_px = close * (1.0 + rng.normal(0.0, 0.002, size=n_days))
+        volume = rng.integers(800_000, 12_000_000, size=n_days)
+
+        frames.append(pd.DataFrame({
+            "symbol": sym,
+            "timestamp": dates,
+            "open": open_px,
+            "high": high,
+            "low": low,
+            "close": close,
+            "volume": volume,
+        }))
+
+    return pd.concat(frames, ignore_index=True)
 
 
-def generate_briefing(slot: str = "06:00", state_file: str = "data/state/positions_state.json") -> str:
-    path = Path(state_file)
-    state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-
-    recent_trades = state.get("recent_trades", [])[-10:]
-    open_positions = state.get("open_positions", [])
-    approvals = state.get("pending_human_approvals", [])
-    daily_pnl = state.get("daily_pnl_pct", 0.0)
-    overall_pnl = state.get("overall_pnl_pct", 0.0)
-
-    daily_dir = "POSITIVE (+)" if daily_pnl > 0 else ("NEGATIVE (-)" if daily_pnl < 0 else "FLAT (0.00%)")
-
-    lines = [
-        f"=== PORTFOLIO BRIEFING ({slot}) ===",
-        f"Daily Performance: {daily_dir} | {daily_pnl:+.2%}",
-        f"Overall Performance: {overall_pnl:+.2%}",
-        "",
-        "Recent Trades & Traded Amounts:",
-    ]
-    if not recent_trades:
-        lines.append("  - None recorded in current state.")
+def fetch_historical_data(lookback_years: int | None = None) -> pd.DataFrame:
+    years = lookback_years or int(os.getenv("LOOKBACK_YEARS", PIPELINE_CFG.default_lookback_years))
+    bridge = AlpacaBridge()
+    if bridge.is_configured:
+        print(
+            f"[fetcher] Using AlpacaBridge to fetch daily bars ({years}y, {len(PIPELINE_CFG.universe_symbols)} symbols).",
+            flush=True,
+        )
+        df = bridge.fetch_daily_bars(PIPELINE_CFG.universe_symbols, lookback_years=years)
+        if not df.empty:
+            return df
+        print(
+            "[fetcher] AlpacaBridge returned empty data; falling back to synthetic OHLCV.",
+            flush=True,
+        )
     else:
-        for t in recent_trades:
-            amt = t.get("notional_usd", round(t.get("entry_price", 0.0) * t.get("qty", 0.0), 2))
-            lines.append(
-                f"  - {t.get('symbol')}: amount=${amt:,.2f} | entry=${t.get('entry_price', 0):.2f} -> "
-                f"exit=${t.get('exit_price', 0):.2f} ({t.get('realized_pnl_pct', 0):+.2%}, {t.get('exit_reason')})"
-            )
+        print(
+            "[fetcher] AlpacaBridge not configured; falling back to synthetic OHLCV.",
+            flush=True,
+        )
 
-    lines.append("")
-    lines.append("Complete Asset Breakdown (Open Positions):")
-    if not open_positions:
-        lines.append("  - 100% Cash / No active equity positions.")
-    else:
-        for p in open_positions:
-            flag = " [7D HUMAN APPROVAL REQUIRED]" if p.get("awaiting_human_sell_approval") else ""
-            lines.append(
-                f"  - {p.get('symbol')}: qty={p.get('qty', 0)}, entry=${p.get('entry_price', 0):.2f}, "
-                f"opened={p.get('opened_at')}, prob={p.get('entry_prob', 0):.2%}{flag}"
-            )
-
-    if approvals:
-        lines.append("")
-        lines.append("Action Required (7-Day Holding Limit Reached):")
-        for a in approvals:
-            lines.append(f"  - {a.get('message')}")
-
-    return chr(10).join(lines)
-
-
-if __name__ == "__main__":
-    print(generate_briefing())
+    print(
+        f"[fetcher] Generating synthetic OHLCV fallback ({years}y, {len(PIPELINE_CFG.universe_symbols)} symbols).",
+        flush=True,
+    )
+    return generate_synthetic_ohlcv(PIPELINE_CFG.universe_symbols, lookback_years=years)
