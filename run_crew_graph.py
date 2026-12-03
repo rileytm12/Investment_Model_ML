@@ -46,8 +46,8 @@ def collect_repo_context(repo_root: Path | None = None) -> str:
     candidate_patterns = [
         "*config*.py",
         "*strategy*.py",
-        "*validate**.json",
-        "*validation**.json",
+        "*validate*.json",
+        "*validation*.json",
         "*metrics*.json",
         "*champion*.json",
         "*challenger*.json",
@@ -302,3 +302,4 @@ if __name__ == "__main__":
     )
     print(final_state["portfolio_briefing"])
     print("\nSaved full report to reports/investment_crew_brief.md")
+
