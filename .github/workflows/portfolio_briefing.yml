@@ -1,0 +1,35 @@
+name: Portfolio Briefing
+
+on:
+  schedule:
+    # 06:00 and 21:00 CST (12:00 UTC and 03:00 UTC)
+    - cron: "0 12 * * *"
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: "Briefing slot label (06:00 or 21:00)"
+        required: false
+        default: "06:00"
+
+jobs:
+  briefing:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Generate portfolio briefing
+        env:
+          SLOT: ${{ github.event.inputs.slot || 'SCHEDULED' }}
+        run: python -c "from src.live.briefing import generate_briefing; import os; print(generate_briefing(os.environ['SLOT']))"

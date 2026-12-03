@@ -1,6 +1,8 @@
-﻿
-.env
+﻿.env
 .venv/
 reports/
 __pycache__/
 *.pyc
+*.joblib
+*.npz
+*.parquet
