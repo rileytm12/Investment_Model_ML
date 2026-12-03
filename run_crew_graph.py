@@ -57,11 +57,14 @@ def collect_repo_context(repo_root: Path | None = None) -> str:
 
     matches: list[Path] = []
     for pattern in candidate_patterns:
-        for p in root.rglob(pattern):
-            if any(part in {".venv", "venv", ".git", "__pycache__", "node_modules"} for part in p.parts):
-                continue
-            if p.is_file() and p not in matches:
-                matches.append(p)
+        try:
+            for p in root.rglob(pattern):
+                if any(part in {".venv", "venv", ".git", "__pycache__", "node_modules", "reports"} for part in p.parts):
+                    continue
+                if p.is_file() and p not in matches:
+                    matches.append(p)
+        except Exception:
+            continue
 
     matches = sorted(matches, key=lambda x: len(str(x)))[:12]
     if not matches:
@@ -102,13 +105,25 @@ def _extract_text(content) -> str:
     return str(content)
 
 
+def _get_clean_api_key() -> str:
+    raw = os.getenv("OPENROUTER_API_KEY", "")
+    cleaned = raw.strip()
+    if not cleaned:
+        raise RuntimeError(
+            "OPENROUTER_API_KEY is missing or empty. Set it in .env locally or in GitHub Actions Secrets."
+        )
+    if not cleaned.isascii() or any(ch in cleaned for ch in ("\r", "\n", " ")):
+        raise RuntimeError(
+            "OPENROUTER_API_KEY contains invalid header characters (spaces, newlines, or non-ASCII)."
+        )
+    return cleaned
+
+
 def _run_role(role_label: str, system_prompt: str, task_prompt: str) -> str:
-    openrouter_key = os.getenv("OPENROUTER_API_KEY")
-    if not openrouter_key:
-        raise RuntimeError("Set OPENROUTER_API_KEY in your environment or .env file.")
+    openrouter_key = _get_clean_api_key()
 
     print(f"[{role_label}] Starting...")
-    models = list(dict.fromkeys([m for m in FALLBACK_MODELS if m]))
+    models = list(dict.fromkeys([m.strip() for m in FALLBACK_MODELS if m and m.strip()]))
     last_err: Exception | None = None
 
     for idx, model_name in enumerate(models):
@@ -302,4 +317,3 @@ if __name__ == "__main__":
     )
     print(final_state["portfolio_briefing"])
     print("\nSaved full report to reports/investment_crew_brief.md")
-
