@@ -1,637 +1,601 @@
 # Investment_Model_ML — Crew Briefing (2026-12-03)
 
 ## 1. Portfolio Briefing
-# Portfolio Briefing & Action Summary  
-**Project:** Investment_Model_ML  
-**Date:** December 3, 2026  
-**Prepared by:** Reporting & Portfolio Briefing Specialist  
+**Investment_Model_ML – Portfolio Briefing & Action Summary**  
+*Project Date: 2026-12-03 | Prepared by: Reporting & Portfolio Briefing Specialist*  
+*⚠️ Verification Disclaimer: All macro figures, regime readings, and beta values below are **unverified**. The project date (2026-12-03) has no live market data in this snapshot. Check every reading against a live terminal (FRED, Bloomberg, Refinitiv) before any allocation or deployment decision. Code constants from the repo snapshot are safe to treat as repo facts.*
 
 ---
 
-## 1. Key Takeaways (Plain English)
-
-**The economy is in a slow-growth, low-volatility bull market, but it is fragile.**  
-Inflation is near the Fed’s target, interest rates are coming down, and the S&P 500 is grinding higher. However, the government is running a large deficit, inflation remains sticky in services, and the market has priced in a “perfect” scenario. Any surprise—higher inflation, a labor-market crack, or a bond-market shock—could shift the regime quickly.
-
-**Our model is not ready for this environment.**  
-It is still using last year’s playbook:
-- It calls any day a “bull market” simply because the S&P 500 is above its 200-day moving average by 2%—a condition that has been true for months and tells us nothing useful.
-- It has no visibility into the real drivers of today’s market: real interest rates, the yield curve, credit spreads, the dollar, or volatility.
-- Its profit target of 1.25% in two days is too aggressive for today’s quiet market.
-- Its training process leaks future data into the test set, making its reported accuracy (AUC 0.574) unreliable—essentially a coin flip.
-
-**No live capital should be allocated.**  
-The model is on **HOLD**. It must be rebuilt with live macro data, proper validation, and stricter risk controls before any money is put to work.
+### 1. Key Metrics at a Glance (Repo Facts)
+| Category | Value | Source |
+|---|---|---|
+| **Strategy** | Target 1.0%–1.5% over 48h; stop-loss 1.5%; max auto-hold 48h; human review at 7d; max beta 0.85; max 8 positions; 12% weight; min entry prob 0.56; regimes neutral/bull only | `config/strategy_config.py` |
+| **Model** | val ROC AUC ≈ 0.574; val log loss ≈ 0.552; 24,316 train / 5,225 val samples; target “rebound” 1.25% over 2 days | `models/candidate/train_metrics.json` |
+| **Champion Gates** | min win rate 0.52; min expectancy +0.15%/trade; max drawdown 8% | `config/strategy_config.py` |
+| **Feature Set** | 15 columns (includes `market_regime_id`; lacks `spy_mom_60` and key macro features) | `src/ml_pipeline/config.py` |
 
 ---
 
-## 2. Current Risk Status
-
-| Item | Status | Why It Matters |
-|------|--------|----------------|
-| **Capital Allocation** | **HOLD — No live capital** | Model performance is near-random; promotion gates are unverified. |
-| **Model Accuracy** | **Failing** | Validation AUC is 0.574 (0.50 = no skill). Target: > 0.60 before paper trading. |
-| **Risk Limits** | **Not enforced** | The 8% max drawdown limit exists on paper but has no automated circuit breaker or kill-switch. |
-| **Position Review** | **Dangerous gap** | Positions auto-close at 48 hours only if target/stop is hit. If not, they can sit unmanaged for up to 7 days. |
-| **Regime Filter** | **Stale** | Fixed bull/bear thresholds are trivial in today’s market and exclude bear-market rallies where defensive stocks often shine. |
-| **Sector Concentration** | **Uncapped** | No limit on how many positions can be in one sector (e.g., utilities, staples). |
-| **Macro Data** | **Missing** | The model sees only price/volume. It has no macro features (real rates, yield curve, credit spreads, dollar). |
-
-**Bottom line:** The strategy is exposed to unmanaged drawdown, sector crowding, and regime shifts it cannot detect. Until these are fixed, it should not trade live.
+### 2. Blocking Defects (Must Fix Before Any Live Trading)
+| # | Defect | Why It Blocks | Required Fix |
+|---|---|---|---|
+| **1** | **Risk/reward symmetry broken** – target max 1.5% = stop-loss 1.5% → best outcome = max loss. No positive expectancy possible unless win rate >55%, but gate only requires 52%. | **Critical** – strategy has zero edge per trade. | **Choose one:** (a) tighten stop to 0.5–0.75% (keep 1–1.5% target), **or** (b) widen target band to 2.0–4.0% (keep 1.5% stop). Re-derive `min_challenger_expectancy` from new payoff. |
+| **2** | **Target definition mismatch** – model predicts point 1.25%; strategy entry requires probability of hitting band [1.0%, 1.5%] within 48h. | **High** – model cannot produce band-hit probabilities; `min_entry_probability=0.56` is uncalibrated. | **Pick one convention** and retrain: (A) train model to predict band‑membership, **or** (B) keep 1.25% point and calibrate `min_entry_probability` to empirical band‑hit rate. |
+| **3** | **Symbol universe violates beta cap** – `DEFAULT_SYMBOLS` includes MSFT, AAPL (typically β > 0.85) but `max_beta=0.85`. No beta values in repo context. | **High** – strategy claims “low‑beta” but may hold higher‑beta names, inflating drawdown risk. | **Compute `beta_90d` for every symbol.** Either filter to `beta ≤ 0.85` or raise the cap with documented rationale. |
+| **4** | **Regime leakage risk** – `market_regime_id` in `FEATURE_COLUMNS` while `allowed_entry_regimes=[1,2]` gates entries. If regime uses same‑period data, model peeks forward. | **High** – inflates apparent model edge. | **Compute regime from `t‑1` only** (prior close). Drop `market_regime_id` from features if gating is strict; otherwise enforce strict `t‑1` computation. |
+| **5** | **Hold/exit rule ambiguity** – `max_auto_hold_hours=48` vs `human_review_hold_days=7` with no combined rule. | **Critical** – undefined behavior risks uncontrolled overnight/weekend exposure, missed stops, unauthorized holds. | **Write one explicit rule:** e.g., “Auto‑close at next market open if target not hit within 48h. If position held ≥7 calendar days, **any** sale requires written human approval with documented rationale.” |
+| **6** | **Weak model edge** – val ROC AUC ≈ 0.574 (barely above random 0.5). Current thresholds (0.56 prob, 52% win, +0.15% expectancy) are uncalibrated. | **High** – thresholds carried from assumed stronger model; will not hold with this AUC. | **Recalibrate all thresholds on out‑of‑sample data** after fixing defects 1–5. Expect tightening (e.g., min prob may need to rise above 0.56). |
+| **7** | **Missing features** – `spy_mom_60` (referenced in regime thresholds) absent; real yield, Fed funds, CPI YoY, HY spread, VIX, market breadth also missing. | **Medium/High** – model lacks key macro drivers of low‑beta stock returns and regime shifts. | **Add at minimum `spy_mom_60`**; strongly recommend adding real yield, Fed funds, CPI, HY OAS, VIX, breadth for regime‑aware positioning. |
 
 ---
 
-## 3. Pending Human Approvals (Non-Negotiable)
+### 3. Priority‑Ordered Action Plan (Challenger‑Run Testable Items)
+| Order | Fix / Update | What to Test | Why It Matters |
+|---|---|---|---|
+| **1** | **Fix risk/reward mismatch** – adjust `stop_loss_pct` or `target_profit_min/max`. | Sweep stops at 0.5%/0.75% with current 1–1.5% targets; OR widen targets to 2–4% with current 1.5% stop. Re‑derive `min_challenger_expectancy`. | Must be done first; with symmetric 1.5%/1.5%, no gate can pass. |
+| **2** | **Reconcile target definition** – band [1.0%, 1.5%] vs point 1.25%. | Test Option A: train model to predict band‑membership.<br>Option B: keep 1.25% point and calibrate `min_entry_probability` to empirical band‑hit rate. | Prevents model from optimizing a target the strategy can’t actually use. |
+| **3** | **Clean symbol universe by beta** – compute `beta_90d` for every `DEFAULT_SYMBOL`. | Filter to `beta ≤ 0.85` (likely removes MSFT/AAPL) **or** raise `max_beta` with rationale. | Guarantees the low‑beta mandate isn’t silently broken. |
+| **4** | **Add missing features** – at minimum `spy_mom_60`; ideally real yield, Fed funds, CPI YoY, HY spread, VIX, market breadth. | Run quick feature‑importance check on current model; verify regime thresholds align. | Closes the gap between regime constants and actual feature inputs. |
+| **5** | **Clarify hold/exit rule** – combine 48h auto / 7d human into one rule. | Back‑test auto‑close logic; flag 7‑day holds for manual review queue. | Removes ambiguity; enables reliable back‑testing. |
+| **6** | **Fix regime leakage** – compute regime from `t‑1` only; decide if `market_regime_id` stays in features or is dropped. | Validate that gating uses prior‑day data only; re‑run entry‑regime hit rates. | Eliminates look‑ahead bias. |
+| **7** | **Recalibrate all thresholds** – `min_entry_probability`, `min_challenger_win_rate`, `min_challenger_expectancy`, `max_allowed_drawdown`. | Run out‑of‑sample validation on updated features/universe. Expect shifts (e.g., min prob may rise above 0.56 given AUC≈0.574). | Thresholds must be data‑driven, not carried forward from stronger‑model assumptions. |
 
-The following actions **cannot** proceed without explicit sign-off:
-
-| Action | Required Approval | Condition |
-|--------|-------------------|-----------|
-| **Any new position entry** | Portfolio Manager + Risk Specialist | Model is on HOLD. No auto-entry until validation AUC > 0.60, win rate ≥ 52%, expectancy ≥ +0.15% per trade, and drawdown ≤ 8% are verified. |
-| **Holding a position beyond 48 hours** | Human sign-off | If neither profit target nor stop is hit within 48 hours, a human must review before the position can continue. |
-| **Entry during a bear market regime** | Portfolio Manager | Only allowed after regime engine is updated; then capped at 6% position weight, 1.0% stop, and 60% minimum entry probability. |
-| **Single position above 10% weight** | Risk Committee | Current cap is 12%; anything above 10% needs explicit sign-off. |
-| **Stop-loss breach in low-liquidity names** | Same-day human review | Names like DUK and SO are prone to whipsaws; breaches need immediate review. |
-| **Drawdown breach of 8%** | Risk Committee + Portfolio Manager | Automated halt recommended; manual reset requires documented root-cause analysis. |
-| **Daily regime re-classification** | Daily human verification | SPY vs. 200-day moving average must be recalculated daily with live data; fixed thresholds are not trusted. |
-| **Changes to stop-loss method** | Managing Director | Moving from a hard 1.5% stop to an ATR-based trailing stop requires stop-hit frequency analysis first. |
-| **Adding earnings-revision data** | Managing Director | Source must be verified for lookahead bias before inclusion. |
-| **Moving from paper to live trading** | Managing Director | Requires 10+ business days of clean paper trading and all gates passed. |
+**Suggested test order:** (1) fix risk/reward & reconcile target; (2) clean symbol universe by beta; (3) add `spy_mom_60` + macro features; (4) clarify hold/exit rule; (5) fix regime leakage; (6) recalibrate all thresholds; (7) back‑test champion criteria (win rate ≥52%, expectancy ≥+0.15%/trade, drawdown ≤8%).
 
 ---
 
-## 4. Next Steps: 5-Business-Day Action Plan
-
-| Day | Owner | Deliverable | Risk Gate |
-|-----|-------|-------------|-----------|
-| **Day 1** | Data Engineering | Pull live macro data (FRED, Treasury, BLS, CBOE) and timestamp all Section 1 levels | Gate 1: Live Data |
-| **Day 2** | Quant | Recompute SPY / 200-day DMA spread percentiles (2019–2026); calculate downside beta (60d & 180d) for all 27 symbols | Gates 1 & 2 |
-| **Day 3** | Data Engineering | Build macro feature pipeline with 1-day lag (real 10y yield, breakeven inflation, 2s10s curve, IG/HY OAS, DXY, VIX term structure, put/call ratio) | Gate 2: No Lookahead |
-| **Day 3** | ML Engineering | Implement vol-scaled target and 3-class labeling (up / flat / down); map generic `f_0`–`f_14` names to real feature names | Gate 3: Purged CV |
-| **Day 4** | ML Engineering | Run purged 5-fold cross-validation on expanded feature set; target validation AUC > 0.60 | Gates 3 & 5 |
-| **Day 4** | Portfolio Management | Draft regime-aware position sizing rules (price × macro regime, max 2 positions per GICS sector, dynamic weight reduction when SPY is extended) | Gate 4: Position Limits |
-| **Day 5** | All | Checkpoint: Data/Quant sign-off on live data; ML Engineering presents CV results; Managing Director go/no-go for 10-business-day paper trade | Gates 1, 3, 5, 6 |
-
-### Risk Gates That Must Pass Before Anything Moves Forward
-1. **Live Data:** All macro figures replaced with verified, timestamped live data.
-2. **No Lookahead:** Every macro feature computed with a 1-day lag and aligned to equity trading dates.
-3. **Purged CV Only:** No chronological splits without embargo; use PurgedKFold with 5-day gaps.
-4. **Position & Stop Limits:** Max 2 names per GICS sector; bear-regime entries capped at 6% weight and 1.0% stop.
-5. **Performance Gate:** Challenger must beat baseline AUC 0.574 with validation > 0.60 before paper trading.
-6. **Paper First:** Minimum 10 business days in paper trading before any live capital allocation.
-
-### Kill Criteria — Stop Everything If…
-- Live data shows recession signals (curve re-inversion, unemployment above 5%, core PCE above 3%).
-- Challenger validation AUC stays below 0.60 after two iterations.
-- Any lookahead bias is detected in the feature pipeline.
-- Position limits are breached in backtest or paper trading.
+### 4. Human Approval Gates (Non‑Negotiable)
+| Gate | Current State | Required Action Before Approval |
+|---|---|---|
+| **Pre‑trade entry** | `min_entry_probability = 0.56` (uncalibrated) | **Block:** No live entry until model recalibrated and probability threshold validated on OOS data. |
+| **Position sizing** | `max_position_weight = 12%`, `max_positions = 8` | **Verify:** Confirm beta‑filtered universe respects 12%/name and 8‑name cap. |
+| **Stop‑loss execution** | `stop_loss_pct = 1.5%` (symmetric with target) | **Block:** Must fix risk/reward (Item 1 above) before any stop can be meaningful. |
+| **48‑hour auto‑exit** | `max_auto_hold_hours = 48` (ambiguous) | **Block:** Must codify explicit auto‑close rule (Item 5 above). |
+| **7‑day human sell approval** | `human_review_hold_days = 7` (ambiguous trigger) | **Block:** Must define exact trigger and approval workflow (Item 5 above). |
+| **Regime gate** | `allowed_entry_regimes = [1, 2]` (bear excluded) | **Verify live:** Check current SPY regime against `BULL_SPREAD_200`, `BEAR_SPREAD_200`, `BEAR_DRAWDOWN_252`, `BULL_MOM_60` **today**. If bear → **strategy flat, no entries**. |
+| **Champion promotion** | Win rate ≥ 0.52, expectancy ≥ +0.15%, DD ≤ 8% | **Block:** No promotion until OOS validation with fixed risk/reward and recalibrated thresholds. |
 
 ---
 
-## 5. What This Means for the Team (One-Minute Version)
+### 5. Live Verification Checklist (Execute Before Any Trade)
+> *All items below require live data as of 2026-12-03. Do not proceed without confirmation.*
 
-> “The market is calm but fragile, and our model is using outdated rules. It thinks a ‘bull market’ is just the S&P 500 above its 200-day average—which has been true for months and tells us nothing. It also has no idea about interest rates, credit spreads, or the dollar, which are what actually drive stocks right now.  
->   
-> The model’s accuracy is basically a coin flip (0.574), and we don’t even track win rate or expected profit per trade. We also have a dangerous gap: positions can sit unmanaged for up to 7 days if they don’t hit a target or stop within 48 hours.  
->   
-> **We are not trading live.** Over the next five days, we will verify live economic data, rebuild the model with macro features, fix the training process so it doesn’t cheat, and add sector and position limits. Nothing goes to paper trading until the model scores above 0.60 on proper validation, and nothing goes live without my sign-off.”
+| Check | Source | Threshold / Action |
+|---|---|---|
+| SPY 200‑day spread | Live SPY data | > +2% → bull; < −2% → bear |
+| SPY 252‑day drawdown | Live SPY data | < −10% → bear |
+| SPY 60‑day momentum | Live SPY data | > +3% → bull |
+| **Current regime ID** | Derived from above | If **bear** → **no entries allowed** |
+| `beta_90d` for each `DEFAULT_SYMBOL` | Live price data | All ≤ 0.85? If not → filter or raise cap |
+| Fed funds rate | FRED / Bloomberg | Document level |
+| 10‑year Treasury yield | Live | Document level |
+| 2y/10y spread | Live | Document level |
+| CPI YoY / Core CPI | BLS | Document level |
+| HY OAS / BBB spread | Bloomberg / FRED | Document level |
+| VIX spot & term structure | Live | Document level |
+| Market breadth (advancers/decliners) | Live | Document level |
 
 ---
 
-**Status:** HOLD — No live capital allocation.  
-**Next Checkpoint:** End of Day 5 (December 10, 2026).
+### 6. Plain‑English Summary & Next Steps
+- **Fix the math first.** The strategy currently risks exactly what it can gain (1.5% vs 1.5%). That’s a break‑even gamble, not an edge. **Choose one:** either tighten the stop to 0.5–0.75% (with the 1–1.5% target), **or** widen the target band to 2–4% (with the 1.5% stop). This changes everything else (win‑rate needs, expectancy thresholds).
+- **Clarify what the model predicts.** Does it predict “will SPY move 1–1.5% in 2 days?” or “will it move exactly 1.25%?” Pick one and make the entry rule match. This stops the model from optimizing a target the strategy can’t actually use.
+- **Check the symbol list.** Compute each stock’s 90‑day beta. If it’s above 0.85, kick it out (or raise the cap). We’re a low‑beta strategy; including high‑beta names defeats the purpose and blows drawdown risk.
+- **Add the missing macro features.** The model has no 60‑day SPY momentum (which the regime thresholds explicitly use), and no real yields, inflation, credit spreads, or VIX. **Add at minimum `spy_mom_60`** first; ideally add the full macro suite if you want regime‑aware predictions.
+- **Decide the bear‑regime rule once and for all.** If the market turns defensive (bear regime), do we stay flat, or allow low‑beta defensive longs? This is a policy choice, not a code bug. Decide, document it, and make sure the regime calculation uses *past* data only (no peeking forward).
+- **Re‑calibrate entry thresholds using real data.** The model’s AUC is 0.574—basically a coin flip. After we fix the risk/reward, target definition, symbol universe, and add features, we’ll run the numbers and set the minimum win‑rate, expectancy, and entry probability based on what the model *actually* delivers, not what we hoped for.
+- **Write one clear hold/exit rule.** Combine the 48‑hour auto‑close and the 7‑day human‑review requirement. Example: “Auto‑close if target not hit within 48h; if position held at 7 calendar days, any sale requires human approval with documented rationale.” Back‑test it.
+- **Live data check is mandatory before deployment.** Fed funds, Treasury yields, SPY spreads, CPI, HY credit spreads, and current beta values all need to be verified against a live terminal. None of that exists in the repo snapshot.
+
+**Bottom line:**  
+- **Challenger runs** handle: risk/reward fix, target reconciliation, beta filtering, feature addition (`spy_mom_60`), hold‑rule clarification, threshold recalibration.  
+- **Human approval** is required for: bear‑regime gating policy, live beta verification, regime threshold updates, and final model deployment.
+
+**Next concrete step:**  
+I can generate a config diff that updates `stop_loss_pct`, reconciles the target definition, and adds `spy_mom_60` to the feature list—ready for a PR. Just confirm which risk/reward convention you want to test first (tighter stop with current target, or wider target with current stop), and I’ll output the exact old‑to‑new values.
 
 ## 2. Updated Economic Principles
-**Economic & Market Regime Research Briefing**  
-**Project:** Investment_Model_ML | **As of:** 2026-12-03  
-**Prepared by:** Economics & Market Regime Researcher  
+**Subject: Economic & Regime Review for Investment_Model_ML (project date 2026-12-03)**
+
+**0. Verification disclaimer — read first.**  
+The project date is **2026-12-03**. I do **not** have live market data for that date, so I cannot verify current macro readings (Fed funds rate, Treasury yields, inflation, credit spreads, SPY’s current regime). **Treat every macro figure below as unverified and check it against a live source before use.** The code constants quoted are from the repository snapshot and are safe to treat as repo facts.
 
 ---
 
-### 1. Macro Environment Snapshot (December 2026)  
-*All figures below are illustrative estimates based on the projected trajectory from 2024‑2025. **They must be verified with live data (FRED, Bloomberg, Treasury, BLS) before any model changes are committed.***
+**1. What the repo actually specifies (code constants, from the snapshot)**
 
-| Indicator | Estimated Level (Dec 2026) | Context & Verification Needed |
-|-----------|----------------------------|--------------------------------|
-| **Fed Funds Rate (upper bound)** | 3.25% – 3.50% | After a cutting cycle from ~5.25% peak; check latest FOMC statement & dot plot. |
-| **10‑yr Treasury Yield** | 3.8% – 4.2% | Term premium normalized; watch for fiscal‑deficit pressure. **Verify live.** |
-| **2s10s Curve** | +30 to +60 bps | Positively sloped; confirm inversion fully unwound. |
-| **Core PCE (YoY)** | 2.3% – 2.6% | Near Fed’s 2% target but sticky services; **check latest BLS release.** |
-| **Headline CPI (YoY)** | 2.1% – 2.4% | Energy base effects fading; **verify.** |
-| **Unemployment Rate** | 4.0% – 4.3% | Soft landing achieved; monitor initial claims for uptick. |
-| **SPY Level** | ~5,200 – 5,500 | ~12‑15% above Dec‑2024; **confirm current price.** |
-| **SPY 200‑day SMA Spread** | +4% to +7% | Firmly in “bull” per current thresholds; **recalculate daily.** |
-| **SPY 60‑day Momentum** | +2% to +5% | Positive but decelerating; **verify.** |
-| **VIX (Spot)** | 14 – 18 | Low realized vol regime; **check current.** |
-| **Investment‑Grade Spread (OAS)** | 90 – 110 bps | Tight; **monitor for widening signal.** |
-| **High‑Yield Spread (OAS)** | 300 – 350 bps | Complacent; **watch for stress.** |
-
-**Key Narrative:** The U.S. economy is in a **“soft‑landing, mid‑cycle expansion”** phase. Policy rates are restrictive but easing, inflation is near target, growth is positive but sub‑trend (~1.5‑2.0% real GDP), and equities have priced in a Goldilocks scenario. **Risk:** Fiscal deficit >6% of GDP keeps term premium elevated; any inflation re‑acceleration or labor‑market crack could shift regime rapidly.
+- **Strategy** (`config/strategy_config.py`): target profit 1.0%–1.5% over 48h; stop-loss 1.5%; max auto-hold 48h; human review required before selling at 7 days; max beta 0.85; max 8 positions; max position weight 12%; min entry probability 0.56; allowed entry regimes = [neutral, bull] (bear is excluded).
+- **Champion/challenger**: min challenger win rate 0.52; min challenger expectancy +0.15% net per trade; max allowed drawdown 8%.
+- **Model config** (`src/ml_pipeline/config.py`): 2-day forward horizon; target “rebound” threshold 1.25%; regime thresholds (backward-looking on SPY): bull if 200-day spread > 2%, bear if spread < −2% or 252-day drawdown < −10%, bull if 60-day momentum > 3%; chronological splits 70/15/15; 15 feature columns; target column = `target_rebound`.
+- **Model metrics** (`models/candidate/train_metrics.json`): val ROC AUC ≈ 0.574, val log loss ≈ 0.552, train samples 24,316, val samples 5,225.
 
 ---
 
-### 2. Outdated Assumptions in Current Config  
+**2. Outdated assumptions / inconsistencies in the repo (code-level, no live data needed)**
 
-| Config Element | Why It May Be Stale (Dec 2026) | Evidence Needed |
-|----------------|--------------------------------|-----------------|
-| **Regime Thresholds (BULL_SPREAD_200=+2%, BEAR_SPREAD_200=-2%)** | With SPY +5‑7% above 200‑DMA, the “bull” label is trivial; the model sees only one regime for months. Thresholds should be **volatility‑adjusted** or **percentile‑based** (e.g., top/bottom quintile of 5‑yr lookback). | Recompute SPY/200‑DMA spread distribution since 2020. |
-| **Allowed Entry Regimes = [1,2] (neutral, bull)** | Excludes **bear‑market rallies** where low‑beta names often outperform (defensive rotation). In 2022‑2023, best low‑beta entries came during bear‑market overshoots. | Backtest entry in regime 0 with tighter stop/position size. |
-| **Fixed Beta Window (90d) & Max Beta 0.85** | Beta compression in 2024‑25 pushed many “defensive” names (e.g., utilities, staples) to 0.7‑0.85; some core holdings (BRK.B, WM) now run 0.9‑1.0. A **rolling 180‑day beta** or **downside‑beta** filter may be more stable. | Recalculate beta distributions for DEFAULT_SYMBOLS over 2024‑2026. |
-| **Target Return Threshold 1.25% in 2 Days** | In a low‑vol regime (VIX <16, SPY 20d realized vol ~10%), a 1.25% move is ~1.25σ – low probability. The model’s 0.57 AUC suggests the target is **too aggressive for current noise**. Consider **vol‑scaled target** (e.g., 0.75× 20d realized vol). | Measure 2‑day forward return distribution by vol quintile. |
-| **Feature Set Lacks Explicit Macro Variables** | No yield‑curve slope, real rates, inflation breakevens, credit spreads, or dollar index. In a regime where **macro drives factor performance** (low‑beta vs. high‑beta), omitting these forces the model to infer regime from price alone – lagging. | Add 5‑10 macro features (see Section 4). |
-| **Chronological Splits (70/15/15) without Purging/Embargo** | Overlapping 2‑day forward targets create leakage across train/val/test boundaries. **Purged K‑fold** or **embargo windows** (e.g., 5‑day gap) are standard for financial ML. | Implement `mlfinlab` cross‑validation. |
-| **Stop Loss 1.5% Hard** | With 20d realized vol ~10% (≈0.63% daily), a 1.5% stop is ~2.4σ – reasonable, but **intraday whipsaws** in low‑liquidity names (e.g., DUK, SO) may trigger prematurely. Consider **ATR‑based trailing stop**. | Analyze stop‑hit frequency vs. subsequent rebound. |
+1. **Broken risk/reward symmetry.**  
+   Target max = 1.5% and stop-loss = 1.5%. The best possible outcome exactly equals the max loss. For a low-margin, fast-turnover strategy you need reward > risk. Also, `min_challenger_expectancy = +0.15%` is inconsistent with a 1.5% max reward vs 1.5% max loss unless win rates are extreme.  
+   **Plain English:** either widen the target band (e.g., 2%–4%) or tighten the stop (e.g., 0.5%–0.75%).
 
----
+2. **Confusing hold windows.**  
+   `max_auto_hold_hours = 48` vs `human_review_hold_days = 7`. The code does not say whether a position is auto-closed at 48h if no target is hit, or whether a position can live to 7 days and only then needs human approval to sell.  
+   **Plain English:** define one clear rule, e.g., “auto-close if target not hit within 48h; if still held at 7 days, any sale requires human approval.”
 
-### 3. Impact on Low‑Beta Large‑Caps & SPY Regimes  
+3. **Symbol universe vs `max_beta`.**  
+   `DEFAULT_SYMBOLS` includes MSFT, AAPL (typically higher beta) but `max_beta = 0.85`. Either filter the symbol list by actual `beta_90d <= max_beta`, or raise `max_beta` to include the intended set. Also, “low-beta” is not the same as “low-vol”: utilities/staples are low-beta but rate-sensitive.
 
-| Factor | Effect on Low‑Beta Universe (DEFAULT_SYMBOLS) | Effect on SPY Regime Definition |
-|--------|-----------------------------------------------|---------------------------------|
-| **Falling Policy Rates** | **Positive for rate‑sensitive defensives** (utilities: DUK, SO, NEE; REITs: WM). But **banks (PGR) & financials (V, MA)** face NIM compression. | Lower discount rate supports higher multiples → extends bull regime, but **duration risk** rises if long yields don’t fall equally. |
-| **Sticky Core Inflation (2.3‑2.6%)** | **Staples (PG, KO, PEP, COST, WMT)** retain pricing power → earnings resilience. **Healthcare (JNJ, MRK, ABT, TMO)** less cyclical. | Keeps Fed “higher for longer” rhetoric alive → prevents premature bull‑regime complacency. |
-| **Positive Yield Curve (2s10s +30‑60bps)** | **Steepener benefits financials (BRK.B, V, MA)** but hurts long‑duration defensives (utilities). Net effect: **beta dispersion within low‑beta basket widens**. | Curve steepening historically coincides with **early‑cycle bull**; current regime thresholds capture this but may lag turning points. |
-| **Tight Credit Spreads (IG <110, HY <350)** | **Low‑beta = low credit risk** → less spread compression benefit vs. high‑beta junk. **Relative underperformance** in risk‑on rallies. | SPY regime stays “bull” until spreads widen >50% from trough – a **lagging confirmation**. |
-| **Low Realized Vol (SPY 20d ~10%)** | **Low‑beta stocks’ vol compresses further** (5‑7% annualized), making 1‑1.5% profit targets **harder to hit in 48h** without leverage. | Regime filters based on price‑vs‑SMA become **less discriminatory** (everything trends up slowly). |
-| **Fiscal Deficit >6% GDP** | **Long‑duration defensives (utilities, staples) vulnerable** to rising term premium. **Energy (XOM, CVX)** benefits from deficit‑funded demand. | Potential **regime shift trigger** if 10‑yr yield breaks 4.5% sustainably. |
+4. **Regime gating vs regime leakage.**  
+   `allowed_entry_regimes = [1, 2]` forbids bear entries. If the macro regime is bear, the strategy is flat. Also, `market_regime_id` is in `FEATURE_COLUMNS` while the regime is used to gate entries — this can leak information if the regime is computed from the same period as the target.  
+   **Plain English:** decide whether you want defensive longs in a bear regime; if yes, allow regime 0. Compute the regime strictly from past data (e.g., regime as of the day before the prediction window), and consider dropping `market_regime_id` from features if gating is strict.
 
-**Bottom Line:** The current “bull” regime is **fragile** – driven by multiple expansion, not earnings. Low‑beta names are **not a monolith**: rate‑sensitive defensives may rally on cuts, but energy/financials diverge. The model’s single `market_regime_id` (0/1/2) **masks this dispersion**.
+5. **Model target vs strategy target band mismatch.**  
+   Model target: rebound threshold 1.25% over 2 days. Strategy target band: 1.0%–1.5% within 48h. 1.25% sits inside the band, but the model treats it as a single point, while the entry rule asks for the probability of hitting the whole band.  
+   **Plain English:** pick one convention. Option A: keep the strategy band [1.0%, 1.5%] and train the model to predict band membership. Option B: keep the point 1.25% and recalibrate `min_entry_probability` to match empirical band-hit rates.
 
----
+6. **Stale regime thresholds.**  
+   `BULL_SPREAD_200 = 0.02`, `BEAR_SPREAD_200 = -0.02`, `BEAR_DRAWDOWN_252 = -0.10`, `BULL_MOM_60 = 0.03` are backward-looking constants. They need to be recalibrated to current SPY data (live verification required).
 
-### 4. Parameter & Feature Updates to Test Next  
+7. **Missing macro/market features.**  
+   The feature list has `spy_spread_200`, `spy_vol_20d`, `beta_90d`, etc., but lacks: 60-day momentum of SPY (`spy_mom_60`, which matches `BULL_MOM_60`), real yields, Fed funds rate, inflation (CPI YoY), credit spreads (e.g., HY OAS), VIX, and market breadth (advancers/decliners).
 
-#### A. Regime Engine Overhaul (Highest Impact)
-1. **Replace fixed SPY/200‑DMA thresholds** with **rolling 5‑yr percentiles** (e.g., bull = top 20%, bear = bottom 20%, neutral = middle 60%).  
-2. **Add a second regime dimension**: **“Macro Regime”** from a 3‑variable Gaussian Mixture Model (GMM) on:  
-   - 10‑yr real yield (TIPS breakeven)  
-   - 2s10s slope  
-   - IG OAS  
-   This yields 4 macro states (e.g., “Easy/Steep/Tight”, “Tight/Flat/Wide”, etc.) that can be **crossed with price regime** for 12 combined states.  
-3. **Allow entries in bear regime (0) with**:  
-   - `max_position_weight = 0.06` (half normal)  
-   - `stop_loss_pct = 0.01` (tighter)  
-   - `min_entry_probability = 0.60` (higher bar)  
-
-#### B. Feature Engineering Additions (All Need Live Verification)
-| New Feature | Source | Frequency | Why Now |
-|-------------|--------|-----------|---------|
-| `real_10y_yield` | FRED `DFII10` | Daily | Direct discount‑rate input for defensives. |
-| `breakeven_10y` | FRED `T10YIE` | Daily | Inflation expectations driver of Fed policy. |
-| `curve_2s10s` | FRED `T10Y2Y` | Daily | Cycle position; steepener = early bull. |
-| `ig_oas` | FRED `BAMLC0A0CM` | Daily | Credit risk appetite; leads equity factor rotation. |
-| `hy_oas` | FRED `BAMLH0A0HYM2` | Daily | High‑yield stress signal. |
-| `dxy` | FRED `DTWEXBGS` | Daily | Dollar strength hits multinational earnings (MSFT, AAPL, IBM, V, MA). |
-| `vix_term_structure` | CBOE (VIX, VIX3M, VIX6M) | Daily | Vol regime; backwardation = complacency. |
-| `spy_put_call_ratio` | CBOE | Daily | Sentiment extreme filter. |
-| `sector_beta_dispersion` | Custom (calc across 11 GICS sectors) | Weekly | Measures factor crowding; high dispersion = stock‑picker’s market. |
-| `earnings_revision_breadth` | Custom (IBES/Refinitiv) | Weekly | Fundamental momentum for low‑beta names. |
-
-**Implementation:** Add to `FEATURE_COLUMNS` in `src/ml_pipeline/config.py`; compute in feature pipeline with **1‑day lag** to avoid look‑ahead.
-
-#### C. Target Definition Refinement
-- **Vol‑Scaled Target:** `TARGET_RETURN_THRESHOLD = 0.75 * rolling_20d_realized_vol` (capped at 1.5%, floored at 0.5%).  
-- **Asymmetric Labeling:**  
-  - `target = 1` if forward 2‑day return > `+threshold`  
-  - `target = -1` if forward 2‑day return < `-0.5 * threshold` (capture downside protection)  
-  - `target = 0` otherwise → **3‑class classification** (up/flat/down) with ordinal loss.  
-- **Purged/Embargoed CV:** Use `mlfinlab.cross_validation.PurgedKFold(n_splits=5, pct_embargo=0.01)`.
-
-#### D. Beta & Position Sizing Updates
-- **Downside Beta (60d):** `beta_down = Cov(r_stock, r_spy | r_spy < 0) / Var(r_spy | r_spy < 0)` – filter `max_downside_beta = 0.80`.  
-- **Dynamic Position Weight:** `weight = base_weight * (1 - abs(spy_spread_200) / 0.10)` – reduce size when SPY extended above 200‑DMA.  
-- **Sector Cap:** Max 2 positions per GICS sector (currently 3 utilities, 3 staples, 2 energy, etc.).
-
-#### E. Model Architecture & Training
-- **Gradient Boosting (LightGBM/XGBoost) with `objective='multiclass'`** for 3‑class target.  
-- **Class Weights:** Inverse frequency (up ~15%, flat ~70%, down ~15%).  
-- **Feature Selection:** SHAP importance > 0.005; drop `f_0`‑`f_14` generic names – **map to real feature names** (see `FEATURE_COLUMNS`).  
-- **Walk‑Forward Validation:** Retrain monthly on expanding window; test on next 21 trading days.
+8. **Weak model + uncalibrated thresholds.**  
+   Val ROC AUC ≈ 0.574 is barely better than random (0.5). `min_entry_probability = 0.56` and champion thresholds (win rate 0.52, expectancy +0.15%) are therefore likely too permissive / uncalibrated.  
+   **Plain English:** the model may not have enough edge to justify the current entry and promotion thresholds.
 
 ---
 
-### 5. Immediate Action Checklist (Next 5 Business Days)
+**3. How rates, inflation, and market trends affect low-beta large-cap stocks and SPY — principles (macro figures need live verification)**
 
-| # | Task | Owner | Verification Required |
-|---|------|-------|------------------------|
-| 1 | Pull live FRED/Bloomberg data for all macro indicators in Section 1 | Data Eng | Confirm Dec‑2026 levels |
-| 2 | Recompute SPY/200‑DMA spread percentiles (2019‑2026) | Quant | Update `BULL_SPREAD_200`, `BEAR_SPREAD_200` |
-| 3 | Calculate downside beta for DEFAULT_SYMBOLS (60d, 180d) | Quant | Decide `max_downside_beta` |
-| 4 | Build macro feature pipeline (1‑day lag, aligned to equity dates) | Data Eng | Test no look‑ahead |
-| 5 | Implement vol‑scaled target & 3‑class labeling | ML Eng | Backtest label distribution |
-| 6 | Run purged 5‑fold CV on expanded feature set (target: val AUC > 0.60) | ML Eng | Compare to baseline 0.574 |
-| 7 | Draft regime‑aware position sizing rules (price + macro regime) | PM | Paper‑trade 2 weeks |
+- **Low-beta large-cap stocks** (staples, utilities, consumer staples, some healthcare in the `DEFAULT_SYMBOLS`): their returns are driven mostly by cash flows and discount rates. In a **rising-rate** environment, higher discount rates compress valuations and tend to pressure them. In a **falling-rate** environment, they can become more attractive. Their lower beta reduces short-term rate sensitivity, but they are **not immune** (e.g., utilities are very rate-sensitive).
+- **Inflation**: persistent inflation tends to keep rates higher for longer, which compresses equity multiples across the board and can favor real assets. Low-beta stocks with strong pricing power may be more resilient, but margins can be squeezed if input costs rise.
+- **SPY regime**: the repo defines the regime from backward-looking SPY features (200-day spread, 252-day drawdown, 60-day momentum). A “bear” regime (spread < −2% or drawdown < −10%) would historically favor low-beta/defensive stocks for capital preservation, but the current config **forbids entries in bear**. If the current regime is bear (verify), the strategy would be flat.
+- **Updated principle for this project**: because the strategy is low-beta, fast-turnover, and target-only 1%–1.5%, it should be judged on whether that small edge is real after fixing the risk/reward mismatch. The macro regime should only change the **universe and gating**, not the core target/exit logic, unless you deliberately want defensive exposure in bear.
+
+**Verification checklist (live data needed)**  
+Check current: Fed funds rate; 10-year Treasury yield; 2y/10y spread; CPI YoY; core CPI; HY credit spread; SPY 200-day spread; SPY 252-day drawdown; SPY 60-day momentum; `beta_90d` for each symbol in `DEFAULT_SYMBOLS`.
 
 ---
 
-### 6. Plain‑English Summary for the Team  
+**4. Parameter / feature updates to test next (plain English)**
 
-> **“The world has changed since we set these rules.** The Fed is cutting, inflation is sticky but contained, and the S&P 500 is grinding higher with low volatility. Our model still thinks a ‘bull market’ is just ‘price > 200‑DMA by 2%’ – that’s been true for months and tells us nothing. Low‑beta stocks aren’t all the same anymore: utilities want lower rates, energy wants higher oil, banks want a steeper curve.  
->   
-> **We need to feed the model what actually drives regimes now:** real yields, the yield curve, credit spreads, the dollar. We should let it trade bear‑market bounces (with smaller size) because that’s where defensives shine. Our profit target of 1.25% in two days is too ambitious for today’s sleepy vol – let’s scale it to current volatility. And we must fix the training leakage with proper purged cross‑validation.  
->   
-> **First step:** verify the live macro numbers above, then rebuild the regime filter and feature set. Target a validation AUC above 0.60 before any capital allocation.”**
+1. **Fix the risk/reward mismatch.**  
+   Change either `target_profit_max` or `stop_loss_pct`. Suggested tests: (a) set `stop_loss_pct = 0.005` or `0.0075` (tighter stop) with the current 1%–1.5% target, or (b) widen the target band to e.g. `target_profit_min = 0.02`, `target_profit_max = 0.04`. Then re-derive `min_challenger_expectancy`.
 
----
+2. **Reconcile the target definition.**  
+   Choose one: keep the strategy band [1.0%, 1.5%] over 2 days and make the model predict band membership, or keep the point 1.25% and recalibrate `min_entry_probability` to the empirical hit rate of the band.
 
-**Disclaimer:** All macro figures in Section 1 are **estimates for illustration only**. They **must be replaced with live, timestamped data** from authoritative sources (FRED, Treasury, BLS, CBOE, Bloomberg/Refinitiv) before any configuration changes are merged. The recommended parameter updates are hypotheses to be validated through rigorous backtesting and walk‑forward analysis.
+3. **Clean the symbol universe.**  
+   Compute `beta_90d` for every symbol in `DEFAULT_SYMBOLS`. Either filter to `beta <= max_beta` (0.85) or raise `max_beta` to match the intended low-beta set. Remove MSFT/AAPL if they exceed the cap.
+
+4. **Decide bear-regime policy and remove leakage.**  
+   If you want defensive exposure in a bear regime, set `allowed_entry_regimes = [0, 1, 2]`. Ensure the regime used for gating is computed strictly from past data, and drop `market_regime_id` from features if gating is strict.
+
+5. **Add missing features.**  
+   Add: `spy_mom_60`, real yield (10y TIPS or 10y nominal), Fed funds rate, inflation YoY (CPI), credit spread (HY OAS or BBB), VIX, and market breadth (advancers/decliners). Keep the existing 15 features unless you drop some.
+
+6. **Clarify the hold/exit rule.**  
+   Write an explicit rule that combines `max_auto_hold_hours = 48` and `human_review_hold_days = 7`. Example: auto-close if no target within 48h; if still held at 7 days, any sale requires human approval.
+
+7. **Recalibrate thresholds after the above changes.**  
+   Re-estimate `min_entry_probability`, `min_challenger_win_rate`, `min_challenger_expectancy`, and `max_allowed_drawdown` on out-of-sample data. Given the weak current model (val ROC AUC ≈ 0.574), expect these to move.
+
+**Suggested test order:** (1) fix risk/reward and target reconciliation; (2) clean the symbol universe; (3) add the missing features; (4) decide bear-regime gating; (5) recalibrate all thresholds; (6) re-check regime thresholds against live SPY data.
+
+If you want, I can turn this into a concrete config diff (old → new values) once you confirm the live macro regime and the chosen risk/reward convention.
 
 ## 3. Managing Director Action Plan
-**MEMORANDUM**
-
-**To:** Investment_Model_ML Team — Data Engineering, Quant, ML Engineering, Portfolio Management, Risk  
-**From:** Managing Director & Quantitative Portfolio Boss  
-**Date:** 2026-12-03  
-**Re:** Regime Briefing Review — Directives, Risk Gates, and Challenger Track  
+**0. Verification Disclaimer (read first)**  
+Project date: **2026-12-03**. I do not have live market data for that date. Treat every macro figure, regime reading, and beta value below as **unverified**. Check all live readings (Fed funds, Treasury yields, SPY spreads, credit CPI, etc.) against a real‑time terminal before using them for allocation or deployment decisions. The code constants quoted are safe repo facts.
 
 ---
 
-### 1. Bottom Line Up Front
+### 1. Action Plan – Challenger‑Run Testable Items  
+*These can be implemented and back‑tested using the existing repo snapshots. No live macro data is required to start, but results must be re‑validated once live data is attached.*
 
-The briefing is directionally correct, but the macro numbers in Section 1 are **illustrative estimates**. We do not change a single line of production code until live data is verified.  
+| # | Fix / Update | What to Test | Why It Matters |
+|---|-------------|--------------|----------------|
+| 1 | **Fix risk/reward mismatch**<br>`stop_loss_pct` vs `target_profit_min/max` | Sweep stops at 0.5% / 0.75% with current 1.0%–1.5% targets; OR widen targets to 2.0%–4.0% with current 1.5% stop. Re‑derive `min_challenger_expectancy` from empirical win‑rate/distribution. | The current 1.5% target / 1.5% stop gives zero edge. A low‑margin, fast‑turnover strategy needs reward > risk, or a very high win rate (which the model doesn’t have at AUC≈0.574). |
+| 2 | **Reconcile target definition**<br>Model point 1.25% vs strategy band [1.0%, 1.5%] | Test Option A: train model to predict band‑membership (hit [1.0%, 1.5%] vs miss).<br>Option B: keep 1.25% point target and calibrate `min_entry_probability` to the empirical band‑hit rate of the 1.0%–1.5% band over 48h. | Prevents the model from optimizing a single point that may never align with the strategy’s actual exit band. |
+| 3 | **Clean symbol universe by beta**<br>Filter `DEFAULT_SYMBOLS` by `beta_90d <= max_beta` | Compute 90‑day beta for every symbol in the repo snapshot. Either (a) drop MSFT/AAPL if `beta_90d > 0.85`, or (b) raise `max_beta` to include the intended low‑beta set. Test both universes in the challenger pipeline. | Guarantees the beta constraint isn’t silently broken. Also notes: “low‑beta” ≠ “low‑vol”; utilities/staples may have beta ≤0.85 but are rate‑sensitive. |
+| 4 | **Add missing features**<br>Expand from 15 to ~22 features | Add: `spy_mom_60`, real yield (10y nominal – 10y TIPS), Fed funds rate, CPI YoY, HY credit spread (OAS), VIX, market breadth (advancers/decliners). Keep existing 15 unless dropping some. Run a quick feature‑importance check on the current model. | The current feature set lacks the 60‑day momentum column explicitly referenced in regime thresholds, plus key macro drivers of discount rates and risk sentiment. |
+| 5 | **Clarify hold/exit rule**<br>Combine `max_auto_hold_hours=48` & `human_review_hold_days=7` | Implement explicit rule: “Auto‑close if target not hit within 48h. If position is still held at 7 calendar days, any sale requires human approval.” Back‑test the auto‑close logic; flag any 7‑day holds for manual review queue. | Removes ambiguity: the code currently has two overlapping windows (48h auto, 7d human). A single clear rule prevents missed exits or unauthorized holds. |
+| 6 | **Recalibrate thresholds**<br>`min_entry_probability`, `min_challenger_win_rate`, `min_challenger_expectancy`, `max_allowed_drawdown` | Run out‑of‑sample validation on the current model (val AUC≈0.574). Empirically determine the entry probability cutoff that achieves a viable win rate/expectancy given the new risk/reward and target definition. Expect thresholds to tighten (e.g., min prob may need to rise above 0.56, or champion win‑rate may need to drop toward 0.45 if expectancy improves). | The model’s edge is marginal; thresholds must be data‑driven, not carried forward from a stronger‑model assumption. |
 
-Our current model is running on stale assumptions: a fixed 2% bull/bear threshold that has been trivial for months, a 1.25% two-day profit target that is too aggressive for today’s low volatility, no macro features, and leaky cross-validation. We will fix this in a **controlled challenger track**. Nothing goes to live capital without passing every risk gate below.
-
----
-
-### 2. Risk Gates (Enforced Immediately)
-
-| Gate | Rule | Enforcement |
-|------|------|-------------|
-| **Gate 1 — Live Data** | All Section 1 macro figures must be replaced with live, timestamped data from FRED, Treasury, BLS, CBOE, or Bloomberg before any config change. | Data Eng sign-off required. |
-| **Gate 2 — No Lookahead** | Every macro feature must be computed with a **1-day lag** and aligned to equity trading dates. No earnings-revision feature unless the source is confirmed non-lookahead. | Automated pipeline check + code review. |
-| **Gate 3 — Purged CV Only** | Chronological 70/15/15 splits without embargo are banned. Use PurgedKFold or equivalent with embargo gaps. | ML Eng must show CV logs. |
-| **Gate 4 — Position & Stop Limits** | Max 2 names per GICS sector. Bear-regime entries capped at 0.06 weight and 1.0% stop. No exceptions without MD sign-off. | PM and Risk review. |
-| **Gate 5 — Performance Gate** | Challenger must beat baseline AUC 0.574 with validation **> 0.60** before paper trading, and hold > 0.60 out-of-sample before any live consideration. | ML Eng results review. |
-| **Gate 6 — Paper First** | Minimum 10 business days in paper trading before any capital allocation. | Ops confirmation. |
-
----
-
-### 3. Delegation Matrix (Next 5 Business Days)
-
-| # | Task | Owner | Due | Risk Gate |
-|---|------|-------|-----|-----------|
-| 1 | Pull live macro data (FRED, Treasury, BLS, CBOE) and timestamp all Section 1 levels | Data Eng | Day 1 | Gate 1 |
-| 2 | Recompute SPY / 200-day DMA spread percentiles (2019–2026) | Quant | Day 2 | Gate 1 |
-| 3 | Calculate downside beta (60d & 180d) for DEFAULT_SYMBOLS | Quant | Day 2 | Gate 2 |
-| 4 | Build macro feature pipeline with 1-day lag | Data Eng | Day 3 | Gate 2 |
-| 5 | Implement vol-scaled target & 3-class labeling (up / flat / down) | ML Eng | Day 3 | Gate 3 |
-| 6 | Run purged 5-fold CV on expanded feature set | ML Eng | Day 4 | Gate 3, Gate 5 |
-| 7 | Draft regime-aware position sizing rules (price × macro regime) | PM | Day 4 | Gate 4 |
-| 8 | Paper-trade challenger for 10 business days | PM + Ops | Day 5+ | Gate 6 |
+**Challenger‑Run Workflow (order matters):**  
+1. Fix risk/reward & reconcile target definition (items 1‑2).  
+2. Clean symbol universe by beta (item 3).  
+3. Add missing features, keep 15 baseline + new columns (item 4).  
+4. Implement clarified hold/exit rule (item 5).  
+5. Re‑train / re‑evaluate model on updated features/universe; compute new thresholds (item 6).  
+6. Back‑test champion criteria: min win‑rate ≥0.52, min expectancy ≥+0.15% net/trade, max drawdown ≤8%.  
 
 ---
 
-### 4. Challenger Track — Approved to Test (Sandbox, No Capital)
+### 2. Action Plan – Human‑Approval Required Items  
+*These involve live‑data regime verification, strategic policy choices, or capital‑allocation decisions that cannot be auto‑approved by code alone.*
 
-These items are cleared for experimentation. None may be promoted to production without passing Gates 1, 3, 5, and 6.
-
-**Regime Engine**
-- Replace fixed SPY / 200-DMA thresholds with rolling 5-year percentiles (bull = top 20%, bear = bottom 20%, neutral = middle 60%).
-- Add a macro regime from a 3-variable Gaussian Mixture Model on: real 10-year yield, 2s10s slope, and IG OAS.
-- Cross price regime with macro regime for combined states.
-
-**Entries**
-- Allow bear-regime (regime 0) entries only with: max 0.06 position weight, 1.0% stop, and minimum entry probability of 0.60.
-
-**Features (1-day lag, no lookahead)**
-- Real 10-year yield, 10-year breakeven inflation, 2s10s curve, IG OAS, HY OAS, DXY, VIX term structure, SPY put/call ratio, sector beta dispersion.
-- **On hold:** Earnings revision breadth — source must be verified for lookahead before inclusion.
-
-**Target Definition**
-- Vol-scaled threshold: 0.75 × rolling 20-day realized vol (capped at 1.5%, floored at 0.5%).
-- 3-class labels: up if forward 2-day return > +threshold; down if < −0.5 × threshold; flat otherwise.
-
-**Model & Validation**
-- LightGBM / XGBoost multiclass with inverse class weights.
-- PurgedKFold (n_splits=5, 1% embargo).
-- Feature selection via SHAP importance > 0.005; replace generic `f_0`–`f_14` names with real feature names.
-
-**Position Sizing**
-- Dynamic weight scaled by SPY extension from 200-DMA.
-- Hard cap: max 2 positions per GICS sector.
+| # | Decision | Live Data Needed | Human Approval Trigger |
+|---|----------|------------------|------------------------|
+| A | **Bear‑regime gating policy**<br>`allowed_entry_regimes` | Current SPY 200‑day spread, 252‑day drawdown, 60‑day momentum. Verify if regime is bull, neutral, or bear. | If bear: decide (i) keep `allowed_entry_regimes = [1,2]` (strategy flat, no new entries) **or** (ii) change to `[0,1,2]` to allow defensive longs. This is a strategic choice, not a code bug. <br>**Also:** ensure `market_regime_id` used for gating is computed from **past‑day** data only (no look‑ahead leakage). |
+| B | **Live beta verification for symbol universe** | Current `beta_90d` for each `DEFAULT_SYMBOL` from a live risk‑engine or Bloomberg/Refinitiv snapshot. | Apply the final beta filter (from item 3 in Challenger section). If any symbol exceeds the cap after live data, approve exclusion or `max_beta` adjustment. |
+| C | **Recalibrate regime thresholds against live SPY** | Live SPY 200‑day spread, 252‑day drawdown, 60‑day momentum. Compare to constants: `BULL_SPREAD_200=0.02`, `BEAR_SPREAD_200=-0.02`, `BEAR_DRAWDOWN_252=-0.10`, `BULL_MOM_60=0.03`. | If live SPY regime differs from the repo constants, update the constants **and** re‑run the regime‑gating logic. This is a data‑maintenance task, approved by the quantitative lead. |
+| D | **Final model deployment call** | All challenger‑run results (win rate, expectancy, drawdown, regime‑hit rates). | Only after items A‑C are settled and challenger metrics pass the champion gates does a human sign‑off allow the model to move from “candidate” to “active” status. |
 
 ---
 
-### 5. Human Approval Required (MD Sign-Off)
+### 3. Risk & Lookahead Enforcement Checklist  
+*Run this before every back‑test cycle and before any live allocation.*
 
-The following **cannot** proceed to production or paper trading without my explicit approval:
-
-- Any change to the DEFAULT_SYMBOLS universe.
-- Replacing the hard 1.5% stop with an ATR-based trailing stop (requires stop-hit frequency analysis first).
-- Activating bear-regime entries in live or paper.
-- Any feature with potential lookahead bias, especially earnings revision breadth.
-- Moving the challenger from paper to live capital.
-- Any parameter change that increases position weight beyond base.
-
----
-
-### 6. Plain-English Summary for the Team
-
-> “The economy is in a slow-growth, low-volatility bull market, but our model is using last year’s playbook. It thinks a ‘bull market’ just means the S&P 500 is above its 200-day moving average by 2%. That’s been true for months and tells us nothing useful.  
->   
-> Low-beta stocks are not all the same anymore. Utilities care about interest rates. Energy cares about oil. Banks care about the yield curve. We need to feed the model real macro data — real yields, credit spreads, the dollar — so it understands what is actually driving regimes.  
->   
-> We should let it trade bear-market bounces, but with smaller size and tighter stops, because that is where defensive names often shine. Our two-day profit target of 1.25% is too aggressive for today’s quiet market, so we will scale it to actual volatility.  
->   
-> We also need to stop leaking data between training and testing sets. Nothing goes live until we verify the live numbers, beat a 0.60 validation score, and paper trade for two weeks.”
+- [ ] **Risk/reward symmetry broken?** → Verified: target > stop, or win rate justified.  
+- [ ] **Hold windows conflated?** → Rule written: auto‑close 48h; human approval at 7d.  
+- [ ] **Beta cap vs symbol universe?** → All symbols have `beta_90d <= max_beta` (or list approved for exception).  
+- [ ] **Regime leakage?** → `market_regime_id` computed from **t‑1** data only; not used as a feature if gating is strict.  
+- [ ] **Target definition consistent?** → Model predicts either band‑membership **or** point 1.25%, not both.  
+- [ ] **Thresholds calibrated?** → `min_entry_probability`, win‑rate, expectancy, max drawdown all derived from out‑of‑sample validation on the *current* feature set.  
+- [ ] **Live macro check completed?** → Fed funds, 10y yield, 2y/10y spread, CPI YoY, HY OAS, SPY spreads/momentum verified against live source.  
+- [ ] **Bear‑regime decision recorded?** → Policy (flat vs defensive) documented and approved.  
 
 ---
 
-### 7. Kill Criteria
+### 4. Plain‑English Summary for the Team  
 
-Stop all work and escalate to me immediately if:
+1. **Fix the math first.** The strategy currently promises a 1.5% gain but risks exactly 1.5%—that’s a break‑even gamble, not an edge. We’ll either tighten the stop to ~0.5‑0.75% or widen the target to 2‑4%. This changes everything else (win‑rate needs, expectancy thresholds).
 
-- Live macro data shows recession signals (curve re-inversion, unemployment above 5%, core PCE above 3%).
-- Challenger validation AUC remains below 0.60 after two iterations.
-- Any lookahead bias is detected in the feature pipeline.
-- Position limits are breached in backtest or paper trading.
+2. **Clarify the “what” the model predicts.** Does it predict “will SPY move 1‑1.5% in 2 days?” or “will it move exactly 1.25%?” Pick one and make the entry rule match. This stops the model from optimizing a target the strategy can’t actually use.
 
----
+3. **Clean the symbol list.** Check each stock’s 90‑day beta. If it’s above 0.85, kick it out (or raise the cap). We’re a low‑beta strategy; including high‑beta names defeats the purpose and blows drawdown risk.
 
-### 8. Next Checkpoint
+4. **Add the macro features we’re missing.** Momentum, real yields, Fed rates, inflation, credit spreads, VIX, breadth. These are the things that move low‑beta stocks and SPY regimes. Without them, the model is flying partly blind.
 
-**End of Day 5:** Data Engineering and Quant sign off on live data and regime percentiles. ML Engineering presents challenger validation results. I will decide whether we proceed to the 10-business-day paper trade.
+5. **Decide the bear‑regime rule once, and for all.** If the market turns defensive (bear regime), do we stay flat, or do we allow low‑beta defensive longs? This isn’t a code bug—it’s a policy choice. Decide, document it, and make sure the regime calculation uses *past* data only (no peeking forward).
 
----
+6. **Re‑calibrate the entry thresholds using real data.** The model’s AUC is 0.574—basically a coin flip. After we fix the risk/reward and add features, we’ll run the numbers and set the minimum win‑rate, expectancy, and entry probability based on what the model *actually* delivers, not what we hoped for.
 
-**Signed,**  
-Managing Director & Quantitative Portfolio Boss  
-*Investment_Model_ML*
+7. **Test, then approve.** Run the challenger pipeline through items 1‑6. If the metrics clear the champion gates (win‑rate ≥52%, expectancy ≥+0.15%/trade, drawdown ≤8%), *then* a human signs off on moving to live. If not, iterate on the fixes above.
+
+**Bottom line:**  
+- **Challenger runs** handle: risk/reward fix, target reconciliation, beta filtering, feature addition, hold‑rule clarification, threshold recalibration.  
+- **Human approval** is required for: bear‑regime gating policy, live beta verification, regime threshold updates, and final model deployment.
+
+Let me know which config diff you’d like me to generate first (risk/reward + target reconciliation is the logical start), and I’ll output the old‑to‑new values ready for a repo PR.
 
 ## 4. Data & Feature Report
-# Data & Feature Engineering Review: Alignment with Updated Economic Principles
-
-## Executive Summary
-
-**Current State:** The pipeline runs on stale 2024-era assumptions. Validation AUC of **0.574** confirms the model has little predictive edge. The feature set lacks macro drivers, regime thresholds are trivialized by a persistent bull market, and the training/validation split leaks data via overlapping 2-day forward targets. **No production changes should proceed until the risk gates in the Director's memo are satisfied.**
+**Repository Context Review & Feature Alignment for `Investment_Model_ML` (Project Date: 2026-12-03)**  
+*All code constants below are drawn directly from the provided snapshots and treated as repo facts. Items not present in the snapshots are explicitly noted as "Not found in repo context."*
 
 ---
 
-## 1. Critical Data Gaps & Lookahead Risks
+### 1. Quick Context Check – What the Repo Actually Specifies
+| Component | Repo Source | Key Values / Observations |
+|-----------|-------------|---------------------------|
+| **Strategy config** | `config/strategy_config.py` | target_profit_min=1.0%, target_profit_max=1.5%, stop_loss_pct=1.5%, max_beta=0.85, max_positions=8, max_position_weight=0.12, min_entry_probability=0.56, allowed_entry_regimes=[1,2] (neutral/bull), min_challenger_win_rate=0.52, min_challenger_expectancy=+0.15%/trade, max_allowed_drawdown=8% |
+| **ML pipeline config** | `src/ml_pipeline/config.py` | LOOKBACK_YEARS=10, FORWARD_DAYS=2, TARGET_RETURN_THRESHOLD=0.0125, SMA_SHORT=20, SMA_MEDIUM=60, SMA_LONG=200, BETA_WINDOW=90, VOLATILITY_WINDOW=20, ADF_WINDOW=60, ADF_STEP=5, BULL_SPREAD_200=0.02, BEAR_SPREAD_200=-0.02, BEAR_DRAWDOWN_252=-0.10, BULL_MOM_60=0.03, TRAIN_RATIO=0.70, VAL_RATIO=0.15, TEST_RATIO=0.15, FEATURE_COLUMNS=[15 named columns], TARGET_COLUMN="target_rebound" |
+| **Model training metrics** | `models/candidate/train_metrics.json` | val_roc_auc≈0.574, val_log_loss≈0.552, train_samples=24,316, val_samples=5,225, feature_names=f_0…f_14 |
+| **Default symbol universe** | `src/ml_pipeline/config.py` | 36 equities including MSFT, AAPL, BRK.B, etc. |
+| **Chronological splits** | `src/ml_pipeline/config.py` | Strictly ordered 70/15/15 (good, no lookahead bias by design) |
 
-| Gap | Current Status | Required Fix | Risk Gate |
-|-----|----------------|--------------|-----------|
-| **Macro features absent** | `FEATURE_COLUMNS` contains only price/volume/technical features. No yield curve, real rates, credit spreads, dollar, or vol term structure. | Build macro pipeline from FRED/CBOE with **1-day lag** (e.g., `real_10y_yield` from FRED `DFII10` released at 8:30 AM → available for next trading day). | Gate 1, Gate 2 |
-| **Earnings revision breadth** | Not in pipeline. Briefing flags "source must be verified for lookahead." | **Hold** until Data Eng confirms point-in-time IBES/Refinitiv access with publication timestamps. | Gate 2, MD sign-off |
-| **VIX term structure** | Not in pipeline. | Pull VIX, VIX3M, VIX6M from CBOE; compute `vix_3m_vix_ratio` with 1-day lag. | Gate 1, Gate 2 |
-| **Sector beta dispersion** | Not in pipeline. | Compute weekly across 11 GICS sectors using 60-day rolling betas; align to Friday close → available Monday. | Gate 2 |
-| **SPY put/call ratio** | Not in pipeline. | Source from CBOE daily; 1-day lag. | Gate 1, Gate 2 |
-| **DEFAULT_SYMBOLS beta drift** | `BETA_WINDOW=90` fixed; briefing shows many names now 0.9–1.0. | Recalculate 60d/180d **downside beta** for all 27 symbols; decide `max_downside_beta` threshold. | Gate 2 |
-
-**Bottom line:** Zero macro features are currently engineered. Every proposed macro feature requires a **verified 1-day lag implementation** before any model retraining.
-
----
-
-## 2. Target Definition — Must Change Before Retraining
-
-| Current | Problem | Proposed (per Briefing) | Implementation Note |
-|---------|---------|-------------------------|---------------------|
-| `TARGET_RETURN_THRESHOLD = 0.0125` (fixed 1.25%) | In low-vol regime (SPY 20d realized vol ~10% → ~0.63% daily), 1.25% is ~1.25σ; low hit rate → noisy labels. | **Vol-scaled**: `threshold = 0.75 * rolling_20d_realized_vol`, capped at 1.5%, floored at 0.5%. | Compute realized vol from SPY close-to-close; shift forward 2 days **after** label creation to avoid leakage. |
-| Binary `target_rebound` (hit/miss) | Ignores downside protection; treats -2% and +0.5% same. | **3-class**: `up` (> +threshold), `flat` (±), `down` (< -0.5×threshold). Ordinal loss or multiclass. | Label using **forward 2-day return** on `t+1:t+2`; ensure no overlap with training windows (see §4). |
-| `FORWARD_DAYS = 2` hardcoded | Overlapping targets leak information across adjacent samples. | Keep 2-day horizon but **embargo gaps** in CV (see §4). | |
-
-**Action:** ML Eng must implement vol-scaled target + 3-class labeling **before** next CV run. Current `train_metrics.json` reflects the old binary target — not comparable.
+**Not found in repo context:**  
+- Current live SPY regime (bear/neutral/bull)  
+- Actual `beta_90d` for each symbol in `DEFAULT_SYMBOLS`  
+- Empirical win-rate, expectancy, or band-hit rates derived from the model  
+- Live macro figures (Fed funds, CPI, HY spreads, etc.)  
+- Whether `market_regime_id` is computed from `t-1` data or the same period as the target (potential leakage)  
 
 ---
 
-## 3. Regime Engine — Trivialized & Single-Dimensional
-
-| Current Config | Why It Fails (Dec 2026) | Required Overhaul |
-|----------------|------------------------|-------------------|
-| `BULL_SPREAD_200 = 0.02` (SPY > 200-DMA by 2%) | SPY spread +4% to +7% for months → regime stuck at "bull" (2). No discrimination. | **Rolling 5-year percentiles**: bull = top 20%, bear = bottom 20%, neutral = middle 60%. Recompute daily. |
-| `BEAR_SPREAD_200 = -0.02`, `BEAR_DRAWDOWN_252 = -0.10`, `BULL_MOM_60 = 0.03` | Fixed thresholds ignore vol regime; drawdown/momentum thresholds untested in current cycle. | Deprecate fixed thresholds. Use percentile-based price regime **+** macro regime (GMM on real 10y yield, 2s10s, IG OAS). |
-| `allowed_entry_regimes = [1, 2]` | Excludes bear-market rallies where low-beta defensives historically outperform. | Allow regime 0 entries **only** with: `max_position_weight=0.06`, `stop_loss_pct=0.01`, `min_entry_probability=0.60`. Requires MD sign-off. |
-| Single `market_regime_id` (0/1/2) | Masks dispersion: utilities vs. energy vs. financials diverge under same price regime. | **Cross price regime (3) × macro regime (4) = 12 combined states**. Encode as categorical or embedding. |
-
-**Data Eng Task:** Recompute SPY/200-DMA spread percentiles 2019–2026 (Day 2 per Director). Quant: Build GMM macro regime pipeline with 1-day lag on FRED series.
-
----
-
-## 4. Training/Validation Leakage — Structural Fix Required
-
-| Current | Problem | Fix (Director Gate 3) |
-|---------|---------|----------------------|
-| `TRAIN_RATIO=0.70, VAL_RATIO=0.15, TEST_RATIO=0.15` chronological splits | Overlapping 2-day forward targets: sample `t` uses `t+1:t+2` return; sample `t+1` uses `t+2:t+3` → **label leakage** across boundaries. | **PurgedKFold** (`mlfinlab.cross_validation.PurgedKFold`, `n_splits=5`, `pct_embargo=0.01` ≈ 5-day gap). No simple chronological split. |
-| No embargo/purge in `train_metrics.json` | Reported `val_roc_auc=0.574` likely inflated by leakage. | Re-run CV with purged folds; baseline must be re-established. |
-| Feature names `f_0`–`f_14` | Generic names prevent SHAP interpretation, feature audit, and drift monitoring. | **Map to real `FEATURE_COLUMNS` names** immediately. Current mapping unknown — **not found in repo context**. |
-
-**ML Eng Deliverable (Day 4):** Purged 5-fold CV logs on expanded feature set. Target: **val AUC > 0.60** (Gate 5).
+### 2. Lookahead Bias / Data Integrity Check
+| Potential Issue | Repo Evidence | Risk Level | Plain-English Impact |
+|-----------------|---------------|------------|----------------------|
+| **Regime leakage** | `market_regime_id` appears in `FEATURE_COLUMNS` while `allowed_entry_regimes` gates entries using backward-looking SPY thresholds (`BULL_SPREAD_200`, `BEAR_DRAWDOWN_252`, `BULL_MOM_60`). If the regime is computed from the same window as the target, the model can “peek” forward. | **High** (if regime uses same-period data) | The model may appear to have more edge than it truly does. Fix: compute regime from **previous day’s** SPY data only, or drop `market_regime_id` from features if gating is strict. |
+| **Broken risk/reward symmetry** | `target_profit_max=1.5%` vs `stop_loss_pct=1.5%` (exact mirror). Best outcome = max loss. | **High** | Strategy has zero edge per trade. Any win rate below ~50% yields negative expectancy. Must fix before any threshold calibration. |
+| **Target definition mismatch** | Model target: `TARGET_RETURN_THRESHOLD=0.0125` (1.25% point over 2 days). Strategy entry rule: “probability of hitting 1.0%–1.5% within 48h.” 1.25% sits inside the band, but the model optimizes a single point while the strategy asks for a band. | **Medium** | Model may never produce probabilities that align with the strategy’s actual exit band. Reconcile by either (a) training to predict band-membership, or (b) keeping the 1.25% point and calibrating `min_entry_probability` to empirical band-hit rates. |
+| **Symbol universe vs beta cap** | `DEFAULT_SYMBOLS` includes MSFT, AAPL (typically beta > 0.85) but `max_beta=0.85`. No filtering logic shown in repo. | **Medium** | Strategy claims “low-beta” but may hold higher-beta names, inflating drawdown risk. Fix: compute `beta_90d` for each symbol and either filter to `beta <= 0.85` or raise the cap. |
+| **Stale regime thresholds** | `BULL_SPREAD_200=0.02`, `BEAR_SPREAD_200=-0.02`, `BEAR_DRAWDOWN_252=-0.10`, `BULL_MOM_60=0.03` are hard-coded constants. No live-verification mechanism in repo. | **Medium** (requires live SPY data) | If current SPY regime differs, gating logic (`allowed_entry_regimes=[1,2]`) may be wrong. Must verify against live SPY 200-day spread, 252-day drawdown, 60-day momentum. |
+| **Weak model edge** | val ROC AUC ≈ 0.574 (barely above random 0.5). `min_entry_probability=0.56` and champion thresholds (win rate 0.52, expectancy +0.15%) are likely uncalibrated. | **High** | Thresholds carried forward from a stronger-model assumption will produce poor live performance. Must re-calibrate after other fixes. |
+| **Conflated hold windows** | `max_auto_hold_hours=48` vs `human_review_hold_days=7`. No explicit rule combining them. | **Medium** | Ambiguity: does auto-close at 48h override the 7-day human rule? Or can positions live to 7 days auto? Fix: write one clear rule (e.g., “auto-close if target not hit within 48h; if still held at 7 calendar days, any sale requires human approval”). |
 
 ---
 
-## 5. Beta & Position Sizing — Stale Parameters
+### 3. Feature Alignment – Repo vs. Economic Principles
+| Feature | In Repo (`FEATURE_COLUMNS`) | Economic Principle Reference | Gap / Action Needed |
+|---------|----------------------------|------------------------------|---------------------|
+| `return_1d`, `return_2d` | ✅ Yes | Core forward-horizon returns | OK |
+| `volatility_20d` | ✅ Yes | Volatility window=20 | OK |
+| `dist_sma_20`, `dist_sma_60`, `dist_sma_200` | ✅ Yes | SMA windows 20/60/200 | OK |
+| `z_score_20`, `z_score_60` | ✅ Yes | Standardized price distance | OK |
+| `volume_z_20` | ✅ Yes | Volume normalization | OK |
+| `beta_90d` | ✅ Yes | BETA_WINDOW=90 | OK, but symbol universe may violate `max_beta=0.85` |
+| `rel_strength_20d` | ✅ Yes | Not explicitly weighted in principles, but standard | OK |
+| `adf_pvalue_60d` | ✅ Yes | ADF_WINDOW=60 | OK |
+| `spy_spread_200` | ✅ Yes | Repo constants `BULL_SPREAD_200`, `BEAR_SPREAD_200` | OK, but thresholds need live SPY verification |
+| `spy_vol_20d` | ✅ Yes | VOLATILITY_WINDOW=20 | OK |
+| `market_regime_id` | ✅ Yes | **Leakage risk** (see above) | Compute from `t-1` only; consider dropping if gating is strict |
+| `spy_mom_60` | ❌ **Not found** | Referenced as `BULL_MOM_60=0.03` in regime thresholds; explicitly called out as missing in principles | **Add** this feature (60-day momentum of SPY) to close the regime-threshold/feature gap |
+| Real yield (10y nominal – 10y TIPS) | ❌ **Not found** | Principles list “real yield” as needed for discount-rate sensitivity | **Add** if wanting macro-aware features |
+| Fed funds rate | ❌ **Not found** | Principles list as needed | **Add** |
+| CPI YoY / core CPI | ❌ **Not found** | Principles list as needed | **Add** |
+| HY credit spread (OAS) | ❌ **Not found** | Principles list as needed | **Add** |
+| VIX | ❌ **Not found** | Principles list as needed | **Add** |
+| Market breadth (advancers/decliners) | ❌ **Not found** | Principles list as needed | **Add** |
 
-| Current | Issue | Briefing Recommendation | Status |
-|---------|-------|------------------------|--------|
-| `BETA_WINDOW = 90`, `max_beta = 0.85` | Beta compression: BRK.B, WM, utilities now 0.9–1.0. 90-day window unstable in low-vol. | **Downside beta (60d)**: `Cov(r_stock, r_spy \| r_spy<0) / Var(r_spy \| r_spy<0)`. Filter `max_downside_beta = 0.80`. Also test 180d window. | Quant: Day 2 task. |
-| `max_position_weight = 0.12`, `max_positions = 8` | No sector caps → 3 utilities, 3 staples, 2 energy = concentration risk. | **Max 2 per GICS sector**. Dynamic weight: `base_weight * (1 - |spy_spread_200| / 0.10)`. | PM: Day 4 draft. |
-| `stop_loss_pct = 0.015` (hard 1.5%) | In low-liquidity names (DUK, SO), intraday whipsaws trigger prematurely. | **ATR-based trailing stop** — but **requires stop-hit frequency analysis first** (MD sign-off). | On hold pending analysis. |
-| `min_entry_probability = 0.56` | Calibrated to old binary target; meaningless for 3-class. | Recalibrate per class: `P(up) > 0.60` for bear entries; `P(up) > 0.55` for neutral/bull. | Post-CV. |
-
----
-
-## 6. Feature Engineering Pipeline — Missing Pieces
-
-### Current `FEATURE_COLUMNS` (15 features)
-```
-return_1d, return_2d, volatility_20d, dist_sma_20, dist_sma_60, dist_sma_200,
-z_score_20, z_score_60, volume_z_20, beta_90d, rel_strength_20d, adf_pvalue_60d,
-spy_spread_200, spy_vol_20d, market_regime_id
-```
-
-### Required Additions (10 macro + 2 structural)
-| Feature | Source | Lag | Frequency | Notes |
-|---------|--------|-----|-----------|-------|
-| `real_10y_yield` | FRED `DFII10` | 1 day | Daily | TIPS yield; direct discount rate for defensives. |
-| `breakeven_10y` | FRED `T10YIE` | 1 day | Daily | Inflation expectations. |
-| `curve_2s10s` | FRED `T10Y2Y` | 1 day | Daily | Cycle position. |
-| `ig_oas` | FRED `BAMLC0A0CM` | 1 day | Daily | Credit risk appetite. |
-| `hy_oas` | FRED `BAMLH0A0HYM2` | 1 day | Daily | HY stress signal. |
-| `dxy` | FRED `DTWEXBGS` | 1 day | Daily | Dollar index; hits multinationals. |
-| `vix_term_structure` | CBOE VIX/VIX3M/VIX6M | 1 day | Daily | Compute `vix_3m_vix_ratio`. |
-| `spy_put_call_ratio` | CBOE | 1 day | Daily | Sentiment extreme. |
-| `sector_beta_dispersion` | Custom (11 GICS) | 1 week | Weekly | Friday close → Monday available. |
-| `macro_regime_id` | GMM (3 vars) | 1 day | Daily | 4 states; cross with price regime. |
-| `price_macro_regime_id` | Combined (3×4) | 1 day | Daily | 12 states; categorical encoding. |
-| `downside_beta_60d` | Custom | 1 day | Daily | Replace `beta_90d` or add alongside. |
-
-**Total features after expansion: ~27** (15 current + 12 new - 1 replaced). All macro features **must** be computed with 1-day lag and aligned to equity trading calendar (skip weekends/holidays).
+**Feature-addition priority (per principles):**  
+1. `spy_mom_60` (directly referenced in regime thresholds, currently missing)  
+2. Real yield, Fed funds, CPI YoY, HY spread, VIX, market breadth (macro drivers of low-beta stock returns and regime shifts)  
 
 ---
 
-## 7. Immediate Blockers for Next Training Run
+### 4. Data Gaps / Fixes Needed Before Training
+| Gap | Repo Context | Fix Required | Priority |
+|-----|--------------|--------------|----------|
+| **Risk/reward symmetry** | `stop_loss_pct=1.5%` = `target_profit_max=1.5%` | Either tighten stop to ~0.5–0.75% (with current 1–1.5% target) **or** widen target band to 2–4% (with current 1.5% stop). Re-derive `min_challenger_expectancy`. | **1** (must fix first; changes everything else) |
+| **Target definition** | Model: `TARGET_RETURN_THRESHOLD=0.0125` (point). Strategy: band [1.0%, 1.5%] over 48h. | Choose one convention and make entry rule match. If keeping band, train model to predict band-membership. If keeping point, calibrate `min_entry_probability` to empirical band-hit rate. | **2** |
+| **Beta-filtered symbol universe** | `DEFAULT_SYMBOLS` has 36 names; `max_beta=0.85` but no filtering shown. | Compute `beta_90d` for each symbol. Either drop names exceeding 0.85 (e.g., likely MSFT, AAPL) or raise `max_beta`. | **3** |
+| **Regime leakage & `market_regime_id`** | Feature listed in `FEATURE_COLUMNS`; gating uses backward-looking SPY thresholds. | Decide: (a) compute regime from **previous day’s** SPY data only, **and** keep feature with strict t-1 computation, **or** (b) drop `market_regime_id` from features if gating is strict and regime is derived from same-period data. | **4** |
+| **Stale regime thresholds** | `BULL_SPREAD_200=0.02`, `BEAR_SPREAD_200=-0.02`, `BEAR_DRAWDOWN_252=-0.10`, `BULL_MOM_60=0.03` are hard-coded. | Verify against live SPY: 200-day spread, 252-day drawdown, 60-day momentum. Update constants if live readings differ significantly. | **5** (requires live data; note as “Not found in repo context”) |
+| **Missing macro features** | Only 15 features in repo; principles list 7 additional macro features needed. | Add: `spy_mom_60` (immediate), then real yield, Fed funds, CPI YoY, HY spread, VIX, market breadth. Run feature-importance check on current model before/after addition. | **6** |
+| **Hold/exit rule clarification** | `max_auto_hold_hours=48` and `human_review_hold_days=7` overlap with no explicit rule. | Write single clear rule: e.g., “Auto-close if target not hit within 48h. If position is still held at 7 calendar days, any sale requires human approval.” Back-test auto-close logic; flag 7-day holds for manual queue. | **7** |
+| **Threshold recalibration** | `min_entry_probability=0.56`, `min_challenger_win_rate=0.52`, `min_challenger_expectancy=+0.15%`, `max_allowed_drawdown=8%` carried from assumed stronger model. | After fixing risk/reward, target definition, symbol universe, and adding features, re-estimate all thresholds on out-of-sample validation. Expect them to shift (e.g., min prob may need to rise above 0.56 given AUC≈0.574). | **8** |
+| **Live macro verification** | No live data in repo. | Check current: Fed funds rate, 10y yield, 2y/10y spread, CPI YoY, core CPI, HY OAS, SPY 200-day spread, 252-day drawdown, 60-day momentum, `beta_90d` for all symbols. Treat all as unverified until live-checked. | **Ongoing** (deployment gate) |
 
-1. **No live macro data verified** (Gate 1) — Data Eng must timestamp Dec 2026 levels for all Section 1 indicators.
-2. **No purged CV infrastructure** (Gate 3) — `mlfinlab` not yet integrated; current split leaks.
-3. **Feature names unmapped** — `f_0`–`f_14` in `train_metrics.json` don't match `FEATURE_COLUMNS`. Cannot audit SHAP or drift.
-4. **Vol-scaled target not implemented** — Current threshold 1.25% mismatched to regime.
-5. **Macro pipeline not built** — Zero of 10 proposed macro features exist in code.
-6. **Downside beta not calculated** — Quant must deliver for all 27 symbols (Day 2).
-7. **Bear-regime entry rules not coded** — Requires MD sign-off before paper trading.
-
----
-
-## 8. Recommended Sequence (Next 5 Days)
-
-| Day | Owner | Deliverable | Gate |
-|-----|-------|-------------|------|
-| 1 | Data Eng | Live macro data pull (FRED, Treasury, BLS, CBOE) with timestamps; SPY/200-DMA percentile calc script | 1 |
-| 2 | Quant | Downside beta (60d/180d) for DEFAULT_SYMBOLS; SPY spread percentile table 2019–2026 | 1, 2 |
-| 3 | Data Eng | Macro feature pipeline (1-day lag, equity calendar aligned); vol-scaled target function | 2 |
-| 3 | ML Eng | 3-class labeling + PurgedKFold CV wrapper; feature name mapping (`f_i` → real names) | 3 |
-| 4 | ML Eng | Purged 5-fold CV on expanded features (target AUC > 0.60) | 3, 5 |
-| 4 | PM | Regime-aware position sizing rules (price × macro regime, sector caps) | 4 |
-| 5 | All | Checkpoint: Data/Quant sign-off on live data; ML Eng presents CV results; MD go/no-go for paper trade | 1,3,5,6 |
-
----
-
-## 9. Plain-English Summary for the Team
-
-> **We cannot retrain the model until we fix the foundation.**  
-> 
-> 1. **The model is flying blind on macro.** It only sees price/volume, but the regime is now driven by real yields, the yield curve, credit spreads, and the dollar. We need to pipe live FRED/CBOE data with a **one-day lag** — no exceptions.
-> 
-> 2. **Our "bull market" label is meaningless.** SPY has been 4–7% above its 200-day average for months. We must switch to **rolling percentiles** (top 20% = bull) and add a **macro regime** from a simple GMM on three variables.
-> 
-> 3. **The 1.25% profit target is too aggressive for today's low volatility.** We'll scale it to 0.75× the 20-day realized vol (capped 1.5%, floored 0.5%) and move to **three classes** (up/flat/down) so the model learns downside protection too.
-> 
-> 4. **Our validation is leaking.** Overlapping 2-day targets mean training and validation sets share future returns. We're switching to **purged cross-validation with a 5-day embargo** — no more simple chronological splits.
-> 
-> 5. **We don't even know which features matter.** The training metrics show `f_0` through `f_14`. We must map those to real names **now** so SHAP can tell us what's driving predictions.
-> 
-> 6. **Beta is broken for our universe.** Half the names now run 0.9–1.0 on a 90-day window. We're moving to **60-day downside beta** (only when SPY falls) with a 0.80 cap.
-> 
-> **Nothing goes to paper trading until:** live macro data is verified, purged CV beats 0.60 AUC, and the MD signs off on bear-regime entry rules. The next checkpoint is **end of Day 5**.
+**Suggested fix order (plain English):**  
+1. **Fix risk/reward** (stop vs target).  
+2. **Reconcile target definition** (band vs point).  
+3. **Clean symbol universe by beta** (filter or raise cap).  
+4. **Add `spy_mom_60` and other missing macro features**.  
+5. **Clarify hold/exit rule** (combine 48h auto / 7d human).  
+6. **Compute regime from t-1 only; drop or keep `market_regime_id` consistently**.  
+7. **Verify/update regime thresholds against live SPY**.  
+8. **Re-calibrate all entry/challenger thresholds** on updated features/universe.  
+9. **Run challenger pipeline**; if metrics pass champion gates (win rate ≥52%, expectancy ≥+0.15%/trade, drawdown ≤8%), then consider human approval for deployment.
 
 ---
 
-## 10. Items Not Found in Repo Context (Require Clarification)
+### 5. Summary for the Team (Plain English)
+- **The math is broken right now:** You’re risking exactly what you can gain (1.5% vs 1.5%). Fix the stop or widen the target before you do anything else.
+- **The model’s target and the strategy’s exit band don’t match:** Decide whether the model predicts “will it move 1–1.5%?” or “will it move exactly 1.25%?” and make the rules match.
+- **Your symbol list may not be low-beta:** MSFT and AAPL probably exceed a true 0.85 beta cap. Check each name’s 90-day beta and trim or adjust the cap.
+- **You’re missing key macro features:** The model has no 60-day SPY momentum (which the regime thresholds explicitly use), and no real yields, inflation, credit spreads, or VIX. Add at minimum `spy_mom_60` first, then the macro suite if you want regime-aware predictions.
+- **Regime features may be leaking:** If `market_regime_id` is computed from the same period as the target, the model is peeking forward. Compute it from yesterday’s data only, or drop it from the feature set if you’re gating entries strictly by regime.
+- **The model has almost no edge (AUC≈0.574):** The current entry/exit thresholds (0.56 prob, 52% win rate, +0.15% expectancy) are almost certainly uncalibrated. Re‑estimate them after you fix the above.
+- **Hold windows are ambiguous:** Write one clear rule combining the 48-hour auto-close and the 7-day human-review requirement, then back-test it.
+- **Live data check is mandatory before deployment:** Fed funds, Treasury yields, SPY spreads, CPI, HY credit spreads, and current beta values all need to be verified against a live terminal. None of that exists in the repo snapshot.
 
-- **Feature name mapping** (`f_0`–`f_14` → `FEATURE_COLUMNS`) — not in any provided file.
-- **Feature engineering code** (how `dist_sma_20`, `z_score_20`, `adf_pvalue_60d`, etc. are computed) — not provided; must audit for lookahead (e.g., `adf_pvalue_60d` uses 60-day window — is it fit on `t-60:t` or `t-59:t+1`?).
-- **Data ingestion pipeline** (how raw OHLCV from Alpaca aligns with macro dates) — not provided.
-- **Current regime calculation logic** (how `market_regime_id` is derived from `BULL_SPREAD_200`, `BEAR_DRAWDOWN_252`, etc.) — not in config; likely in separate module.
-- **Stop-loss hit analysis** (frequency, subsequent rebound) — required before ATR trailing stop discussion.
-
-**Request:** Please provide the feature engineering module, regime calculation code, and data alignment logic for a complete lookahead audit.
+**Next concrete step:**  
+I can generate a config diff that updates `stop_loss_pct`, reconciles the target definition, and adds `spy_mom_60` to the feature list—ready for a PR. Just confirm which risk/reward convention you want to test first (tighter stop with current target, or wider target with current stop), and I’ll output the exact old‑to‑new values.
 
 ## 5. Model & Champion/Challenger Report
-### Metrics Available in Repository Context
+## Available metrics (repo context only)
+
 | Metric | Value | Source |
-|--------|-------|--------|
-| `val_roc_auc` | 0.574374446434821 | `models/candidate/train_metrics.json` |
-| `val_log_loss` | 0.5515570106518629 | `models/candidate/train_metrics.json` |
+|---|---|---|
+| `val_roc_auc` | ≈ 0.574 | `models/candidate/train_metrics.json` |
+| `val_log_loss` | ≈ 0.552 | `models/candidate/train_metrics.json` |
 | `train_samples` | 24,316 | `models/candidate/train_metrics.json` |
 | `val_samples` | 5,225 | `models/candidate/train_metrics.json` |
-| `feature_names` | `f_0` through `f_14` | `models/candidate/train_metrics.json` |
+| `min_challenger_win_rate` (gate) | 0.52 | `config/strategy_config.py` |
+| `min_challenger_expectancy` (gate) | +0.15% net per trade | `config/strategy_config.py` |
+| `max_allowed_drawdown` (gate) | 0.08 | `config/strategy_config.py` |
 
-### Promotion Gate Comparison
-| Gate | Required | Found in Repo? | Value |
-|------|----------|----------------|-------|
-| `min_challenger_win_rate` | 0.52 (52%) | **Not found in repo context** | - |
-| `min_challenger_expectancy` | 0.0015 (+0.15% net expected move/trade) | **Not found in repo context** | - |
-| `max_allowed_drawdown` | 0.08 (8%) | **Not found in repo context** | - |
+**Not found in repo context:** win rate, per-trade expectancy, drawdown figures, actual `beta_90d` for each symbol, current live SPY regime, live macro values (Fed funds, CPI, HY spread, etc.).
 
-### Evaluation Against Gates
-- The repository contains **only AUC and log loss** metrics. No win rate, expectancy, or drawdown figures are present.
-- `val_roc_auc` = 0.574 is near-random (0.5 = no skill). In financial ML, actionable models typically target val AUC > 0.60–0.65, especially after purged CV and regime-aware features.
-- Without win rate, expectancy, or drawdown data, **none of the three promotion gates can be validated** against the current candidate.
-- The feature names `f_0`–`f_14` are generic and do not map to the clean, macro-inclusive feature set recommended in the economic briefing (see Data & Feature Engineering Review). This further prevents any reliable interpretation of model edge or risk.
+---
 
-### Recommendation: **HOLD**
-**Plain English:**  
-The candidate model's validation AUC is 0.574 – essentially a coin flip. The promotion gates require a win rate of at least 52%, a positive expectancy of +0.15% per trade, and drawdown kept under 8%, but **none of those metrics exist in the repository**. Until win rate, expectancy, and drawdown are properly tracked (using purged cross-validation, vol-scaled 3-class targets, and the macro-rich clean feature set outlined in the briefing), the model cannot be promoted. **Hold** and complete the 5-day action checklist (live macro data, purged CV, feature mapping, downside beta, etc.) before any capital allocation consideration.
+## Blocking defects (from the updated economic principles)
 
-### Not Found in Repo Context
-- Challenger win rate
-- Challenger expectancy  
-- Drawdown figures (in-sample or out-of-sample)
-- Mapping of `f_0`–`f_14` to real feature names
-- Any trade-level PnL, win/loss, or expectancy calculations
+1. **Broken risk/reward symmetry (High).** `target_profit_max = 1.5%` and `stop_loss_pct = 1.5%`. Best possible outcome = max loss. No positive expectancy is possible unless win rate > 50%; for +0.15% net with symmetric 1.5%/−1.5% bounds, win rate must exceed 55% — which conflicts with the gate `min_challenger_win_rate = 0.52`.
+2. **Target definition mismatch (Medium).** Model target is a point at 1.25% (`TARGET_RETURN_THRESHOLD = 0.0125`); strategy entry rule requires hitting the band [1.0%, 1.5%] within 48h. The model cannot directly produce band-hit probabilities.
+3. **Symbol universe vs beta cap (Medium).** `DEFAULT_SYMBOLS` includes MSFT, AAPL (typically > 0.85 beta), but `max_beta = 0.85`. No `beta_90d` values exist in repo context to verify.
+4. **Regime leakage risk (High).** `market_regime_id` is in `FEATURE_COLUMNS`, while `allowed_entry_regimes = [1, 2]` (bear excluded). If the regime is computed from the same period as the target, the model can peek forward.
+5. **Hold/exit rule ambiguity (Medium).** `max_auto_hold_hours = 48` vs `human_review_hold_days = 7` — no explicit rule for auto-close vs human approval.
+6. **Weak model (High).** Val ROC AUC ≈ 0.574 is barely above random (0.5); `min_entry_probability = 0.56` is likely uncalibrated and unattainable.
+7. **Missing features (Medium/High).** `spy_mom_60` is referenced by regime thresholds (`BULL_MOM_60 = 0.03`) but absent from `FEATURE_COLUMNS`; real yield, Fed funds, CPI YoY, HY spread, VIX, and market breadth are also absent.
+
+---
+
+## Candidate plan evaluation (updated principles + clean features assumed)
+
+| # | Plan | Verdict |
+|---|---|---|
+| 1 | Fix risk/reward: tighten stop (0.5–0.75%) or widen target (e.g., 2–4%) | **Blocking.** Must be done first; with current symmetric 1.5%/1.5%, no gate can pass. |
+| 2 | Reconcile target: band [1.0%, 1.5%] vs point 1.25% | **Blocking.** Model and entry rule must use the same convention before retraining. |
+| 3 | Clean symbol universe by `beta_90d <= 0.85` | **Blocking/unknown.** MSFT/AAPL likely violate the cap; no beta data in repo context to confirm. |
+| 4 | Decide bear-regime policy; compute regime from t−1 only; drop `market_regime_id` if gating is strict | **High risk.** Leakage must be removed; bear policy must be explicit. |
+| 5 | Add missing features: `spy_mom_60`, real yield, Fed funds, CPI YoY, HY spread, VIX, market breadth | **Required.** `spy_mom_60` is the minimum; others are needed for regime-aware features. |
+| 6 | Clarify hold/exit: auto-close if no target within 48h; at 7 days any sale needs human approval | **Required.** Ambiguity blocks back-testing. |
+| 7 | Recalibrate thresholds (`min_entry_probability`, `min_challenger_win_rate`, `min_challenger_expectancy`, `max_allowed_drawdown`) on out-of-sample data | **Required.** Current values (0.56, 0.52, +0.15%, 8%) are uncalibrated given AUC ≈ 0.574. |
+
+---
+
+## Gate check
+
+- **Win rate ≥ 0.52:** Not found in repo context. Cannot verify.
+- **Expectancy ≥ +0.15% per trade:** Not found in repo context. Cannot verify. Moreover, with the current symmetric 1.5% target max / 1.5% stop, +0.15% net expectancy would require a win rate above ~55%, contradicting the 0.52 gate.
+- **Drawdown ≤ 8%:** Not found in repo context. Cannot verify.
+
+Even if win rate/expectancy/drawdown were available, the candidate fails on the broken risk/reward symmetry and the weak model (AUC ≈ 0.574), so the promotion gates could not be reasonably expected to pass.
+
+---
+
+## Recommendation: HOLD
+
+Plain English: The candidate model plan cannot be promoted. The math is broken (target max = stop loss = 1.5%), the model has almost no edge (val ROC AUC ≈ 0.574, near random), the target definition and symbol universe are inconsistent, regime leakage is a risk, and no win rate, expectancy, or drawdown figures exist in the repo context to check against the promotion gates (win rate ≥ 0.52, expectancy ≥ +0.15%/trade, drawdown ≤ 8%). Fix the risk/reward asymmetry, reconcile the target convention, clean the symbol universe, remove regime leakage, add the missing features (at least `spy_mom_60`), clarify the hold/exit rule, and recalibrate all thresholds on out-of-sample data. Only then can a meaningful promote/hold decision be made.
 
 ## 6. Risk & Execution Guardrail Review
-**Risk Determination: NO LIVE CAPITAL ALLOCATION — HOLD**
+# Live Risk Rules Review — Investment_Model_ML (2026-12-03)
 
-The candidate model remains on **HOLD** (val ROC AUC 0.574; promotion gates unverified). The live risk rules in `config/strategy_config.py` are misaligned with the December 2026 macro regime described in the economic briefing. Capital preservation and human approval gates are treated as non-negotiable; below is the parameter-by-parameter review, flagged safety risks, and required approvals.
-
----
-
-### 1. Repository-Grounded Parameter Review
-
-| Parameter | Current Value (Repo) | Economic Briefing Conflict | Risk Assessment |
-|-----------|----------------------|----------------------------|-----------------|
-| `target_profit_min` / `target_profit_max` | 1.0% / 1.5% | Briefing §2: 1.25% in 2 days ≈ 1.25σ in current low-vol regime (VIX 14–18, SPY 20d realized vol ~10%). Model AUC 0.574 indicates target is too aggressive for current noise. | **High.** Fixed targets increase probability of time decay without exit. |
-| `max_auto_hold_hours` | 48 hours | Briefing §4C: Target horizon is `FORWARD_DAYS = 2`. Consistent, but config defines no auto-action at 48h if target/stop not hit. | **Critical.** Unmanaged gap between 48h and 7-day human review. |
-| `stop_loss_pct` | 1.5% hard | Briefing §2: ~2.4σ given current vol; reasonable but prone to intraday whipsaws in low-liquidity names (DUK, SO). No trailing profit protection. | **Medium.** Premature stop-outs; no gain-locking mechanism. |
-| `human_review_hold_days` | 7 days | Briefing §3: 7 days is too long as sole human control for a fast-turnover, low-margin strategy in a fragile bull regime. | **Critical.** Capital exposed up to 7 days without mandatory human review if regime shifts. |
-| `allowed_entry_regimes` | [1, 2] (neutral, bull) | Briefing §2: Fixed SPY/200-DMA thresholds (+2% / –2%) are stale; SPY is +4% to +7% above 200-DMA. Excludes bear-market rallies where low-beta defensives outperform. | **High.** Model may be long-only into a regime rollover; no de-risking trigger. |
-| `max_beta` / `BETA_WINDOW` | 0.85 / 90d | Briefing §2: Beta compression; core holdings (BRK.B, WM) now 0.9–1.0. 90d window may understate downside risk. | **Medium.** Portfolio may hold names with higher actual downside beta than allowed. |
-| `max_positions` / `max_position_weight` | 8 / 12% | Briefing §4D: No sector cap; no dynamic weight reduction when SPY extended above 200-DMA. | **High.** Theoretical concentration up to 96%; sector crowding (utilities/staples) unconstrained. |
-| `min_entry_probability` | 0.56 | Model Evaluation: val AUC 0.574 is near-random. Probability threshold is not meaningful without calibration. | **Critical.** Entries effectively taken on noise. |
-| `max_allowed_drawdown` | 0.08 (8%) | Declarative only. No enforcement mechanism, circuit breaker, or kill-switch found in repo context. | **Critical.** Drawdown limit is not operational. |
+**Classification:** Risk Management & Trade Execution Specialist Review  
+**Authority:** Capital preservation and human approval gates are non-negotiable.  
+**Context:** Repository snapshot only — **no live market data available**. All macro/regime figures require live verification before any trade execution.
 
 ---
 
-### 2. Safety Risks Flagged
+## 1. Current Risk Parameters (Repo Facts)
 
-#### Critical
-1. **Unmanaged 48h–7d gap.** `max_auto_hold_hours` is 48, but `human_review_hold_days` is 7. If neither profit target nor stop is hit within 48 hours, the position sits unmanaged for up to ~168 hours. In a regime where fiscal deficit >6% of GDP could trigger a rapid shift, this is a capital preservation breach.
-2. **Entry probability on an uncalibrated model.** `min_entry_probability` = 0.56 against a model with val AUC 0.574. No win rate, expectancy, or drawdown metrics exist in the repo to validate this threshold.
-3. **Drawdown guard unenforced.** `max_allowed_drawdown` = 0.08 exists in `StrategyConfig`, but no automated circuit breaker, kill-switch, or position-halting logic is found in the repository context.
-4. **Static regime filter.** `allowed_entry_regimes` = [1, 2] with fixed SPY/200-DMA thresholds. The briefing notes the “bull” label is trivial in the current environment and excludes bear-market rallies where low-beta names historically offer the best entries.
-
-#### High
-5. **Fixed profit targets in compressed volatility.** A fixed 1.0%–1.5% target does not scale with realized vol. Briefing recommends a vol-scaled target (e.g., 0.75 × 20d realized vol, floored 0.5%, capped 1.5%).
-6. **No sector concentration limit.** `max_position_weight` = 12% with 8 positions allows heavy sector crowding (currently 3 utilities, 3 staples, 2 energy, etc.). Briefing recommends max 2 positions per GICS sector.
-7. **Hard stop without trailing protection.** A 1.5% hard stop offers no mechanism to lock gains once a position moves into profit. Briefing suggests an ATR-based trailing stop to reduce whipsaw exits in low-liquidity names.
-
-#### Medium
-8. **Beta window mismatch.** 90-day beta in a beta-compressed regime may misclassify risk. Briefing recommends downside beta (60d or 180d) with `max_downside_beta` = 0.80.
-9. **No pre-trade human approval gate.** The only explicit human gate is the 7-day sell review. There is no pre-entry human approval requirement in `config/strategy_config.py`.
-
----
-
-### 3. Required Human Approvals (Non-Negotiable)
-
-Until the model passes promotion gates and risk parameters are updated, the following approvals are mandatory:
-
-| Action | Required Approval | Condition |
-|--------|-------------------|-----------|
-| **Any new position entry** | Portfolio Manager + Risk Specialist | Model is on HOLD. No auto-entry permitted until val AUC > 0.60, win rate ≥ 0.52, expectancy ≥ 0.0015, and drawdown ≤ 0.08 are verified. |
-| **Hold beyond 48 hours** | Human sign-off | Position must be reviewed at 48 hours; cannot auto-hold to 7 days without documented approval. |
-| **Entry in regime 0 (bear)** | Portfolio Manager | Only if regime engine is updated to allow bear entries; then max weight 0.06, stop 1.0%, min probability 0.60 per briefing §4A. |
-| **Single position > 10% weight** | Risk Committee | `max_position_weight` is 12%; any approach above 10% requires explicit sign-off. |
-| **Stop-loss breach in low-liquidity name** | Same-day human review | Names such as DUK, SO flagged by briefing for whipsaw risk. |
-| **Drawdown breach of 8%** | Risk Committee + Portfolio Manager | Automated halt recommended; manual reset requires documented root-cause analysis. |
-| **Regime re-classification** | Daily human verification | SPY/200-DMA spread must be recalculated daily with live data; fixed thresholds are not trusted. |
+| Parameter | Value | Source |
+|---|---|---|
+| `target_profit_min` | 1.0% | `config/strategy_config.py` |
+| `target_profit_max` | 1.5% | `config/strategy_config.py` |
+| `stop_loss_pct` | 1.5% | `config/strategy_config.py` |
+| `max_auto_hold_hours` | 48h | `config/strategy_config.py` |
+| `human_review_hold_days` | 7 days | `config/strategy_config.py` |
+| `max_beta` | 0.85 | `config/strategy_config.py` |
+| `max_positions` | 8 | `config/strategy_config.py` |
+| `max_position_weight` | 12% | `config/strategy_config.py` |
+| `min_entry_probability` | 0.56 | `config/strategy_config.py` |
+| `allowed_entry_regimes` | [1, 2] (neutral, bull) | `config/strategy_config.py` |
+| `min_challenger_win_rate` | 0.52 | `config/strategy_config.py` |
+| `min_challenger_expectancy` | +0.15%/trade | `config/strategy_config.py` |
+| `max_allowed_drawdown` | 8% | `config/strategy_config.py` |
+| Model target (`TARGET_RETURN_THRESHOLD`) | 1.25% over 2 days | `src/ml_pipeline/config.py` |
+| Model val ROC AUC | ≈ 0.574 | `models/candidate/train_metrics.json` |
 
 ---
 
-### 4. Immediate Risk Actions (Aligned to 5-Day Checklist)
+## 2. Safety-Critical Defects (Blocking — Must Fix Before Any Live Trading)
 
-1. **Verify live macro data** (FRED, Treasury, BLS, CBOE) before any config change. Section 1 figures are illustrative estimates only.
-2. **Recompute SPY/200-DMA spread percentiles (2019–2026)** and replace fixed `BULL_SPREAD_200` / `BEAR_SPREAD_200` with rolling percentile thresholds.
-3. **Implement a 48-hour forced review** so no position exceeds `max_auto_hold_hours` without human sign-off.
-4. **Add sector concentration cap** (max 2 per GICS) and dynamic weight reduction when SPY is extended above 200-DMA.
-5. **Deploy purged/embargoed cross-validation** and vol-scaled 3-class target before re-evaluating promotion gates.
-6. **Build automated drawdown circuit breaker** for the 8% limit; currently not found in repo context.
+### 2.1 Broken Risk/Reward Symmetry — **CRITICAL**
+- **Rule:** `target_profit_max = 1.5%` and `stop_loss_pct = 1.5%` → **maximum reward = maximum risk**.
+- **Consequence:** Positive expectancy requires win rate > 50%. For the gate `min_challenger_expectancy = +0.15%/trade` with symmetric ±1.5% bounds, win rate must exceed **~55%** — but the promotion gate only requires `min_challenger_win_rate = 0.52`.
+- **Model reality:** Val ROC AUC ≈ 0.574 (barely above random 0.5). No evidence the model can achieve 55%+ win rate.
+- **Required fix (choose one):**
+  - **Option A:** Tighten stop to 0.5–0.75% (e.g., `stop_loss_pct = 0.005`–`0.0075`) keeping 1.0–1.5% target band.
+  - **Option B:** Widen target band to 2.0–4.0% (e.g., `target_profit_min = 0.02`, `target_profit_max = 0.04`) keeping 1.5% stop.
+  - **Then:** Re-derive `min_challenger_expectancy` from the new payoff structure.
+
+### 2.2 Hold/Exit Rule Ambiguity — **CRITICAL**
+- **Conflict:** `max_auto_hold_hours = 48` vs `human_review_hold_days = 7`. No explicit rule for:
+  - What happens at 48h if target not hit? (Auto-close? Roll? Reduce?)
+  - Can a position survive to 7 days? If so, **what triggers the human review** — any sale, or only a sale below cost?
+- **Risk:** Undefined behavior → uncontrolled overnight/weekend exposure, missed stops, or unauthorized holds.
+- **Required fix:** Write one unambiguous rule. Example:
+  > "If target not hit within 48h, auto-close at next market open. If position remains open at 7 calendar days (exception only), **any** sale requires written human approval with documented rationale."
+
+### 2.3 Regime Leakage in Features — **HIGH**
+- `market_regime_id` ∈ `FEATURE_COLUMNS` while `allowed_entry_regimes = [1, 2]` gates entries.
+- If regime is computed from same-period data as the target, the model **peeks forward**.
+- **Required fix:** Compute regime strictly from **t−1** (prior close only). Drop `market_regime_id` from features if gating is strict; otherwise ensure no look-ahead.
+
+### 2.4 Symbol Universe Violates Beta Cap — **HIGH**
+- `DEFAULT_SYMBOLS` includes MSFT, AAPL (typically β > 0.85) but `max_beta = 0.85`.
+- **No `beta_90d` values in repo context** — cannot verify compliance.
+- **Required fix:** Compute `beta_90d` for every symbol. Filter to `beta ≤ 0.85` **or** raise `max_beta` with documented rationale.
+
+### 2.5 Target Definition Mismatch — **HIGH**
+- Model predicts point target: `TARGET_RETURN_THRESHOLD = 1.25%` over 2 days.
+- Strategy entry rule requires probability of hitting **band [1.0%, 1.5%]** within 48h.
+- Model cannot produce band-hit probabilities; `min_entry_probability = 0.56` is uncalibrated.
+- **Required fix:** Pick one convention and retrain:
+  - **Band approach:** Train model to predict P(1.0% ≤ return ≤ 1.5% in 48h).
+  - **Point approach:** Recalibrate `min_entry_probability` to empirical band-hit rate at 1.25% threshold.
+
+### 2.6 Weak Model Edge — **HIGH**
+- Val ROC AUC ≈ 0.574 ≈ random. `min_entry_probability = 0.56` likely unattainable.
+- Champion/challenger gates (win rate ≥ 0.52, expectancy ≥ +0.15%) **uncalibrated** to this model.
+- **Required fix:** Recalibrate all thresholds on **out-of-sample** data after fixing 2.1–2.5.
 
 ---
 
-### 5. Not Found in Repo Context
+## 3. Missing Features Required for Regime-Aware Risk (Must Add Before Live)
 
-The following items were explicitly requested or implied by the briefing but are **not found in repo context**:
+| Missing Feature | Why Required | Repo Reference |
+|---|---|---|
+| `spy_mom_60` (60-day SPY momentum) | Regime threshold `BULL_MOM_60 = 0.03` exists but feature absent | `src/ml_pipeline/config.py` |
+| Real yield (10y TIPS or nominal) | Discount rate driver for low-beta equities | Economic principles |
+| Fed funds rate | Policy anchor for rate-sensitive names (utilities, staples) | Economic principles |
+| CPI YoY / Core CPI | Inflation persistence → rate path → valuation compression | Economic principles |
+| HY OAS / BBB spread | Credit stress → equity risk premium, defensive rotation | Economic principles |
+| VIX / VIX term structure | Fear gauge, regime confirmation, option-implied vol | Economic principles |
+| Market breadth (adv/decl, new highs/lows) | Participation health, divergence signals | Economic principles |
 
-- Enforcement mechanism for `max_allowed_drawdown` (0.08)
-- Pre-trade human approval gate for entries
-- ATR-based trailing stop parameters
-- Vol-scaled target implementation
-- Sector concentration limits (max 2 per GICS)
-- Downside beta calculation (`max_downside_beta`)
-- Purged/embargoed cross-validation (`mlfinlab` or equivalent)
-- Live market data feed for daily regime verification
-- Trade-level PnL, win rate, expectancy, or drawdown tracking
-- Mapping of `f_0`–`f_14` to real feature names
+**Minimum viable add:** `spy_mom_60` (matches existing regime constant). Others strongly recommended for regime-aware position sizing.
 
-**Bottom line:** The existing risk architecture relies on static thresholds that the economic briefing identifies as stale. No new capital should be allocated until the 48-hour human review gate is activated, the drawdown limit is enforced, and the model passes promotion gates with regime-aware, macro-enriched features.
+---
+
+## 4. Human Approval Gates — Non-Negotiable Requirements
+
+| Gate | Current State | Required Action |
+|---|---|---|
+| **Pre-trade entry** | `min_entry_probability = 0.56` (uncalibrated) | **Block:** No live entry until model recalibrated and probability threshold validated on OOS data. |
+| **Position sizing** | `max_position_weight = 12%`, `max_positions = 8` | **Verify:** Confirm beta-filtered universe respects 12%/name and 8-name cap. |
+| **Stop-loss execution** | `stop_loss_pct = 1.5%` (symmetric with target) | **Block:** Must fix risk/reward (Section 2.1) before any stop can be meaningful. |
+| **48-hour auto-exit** | `max_auto_hold_hours = 48` (ambiguous) | **Block:** Must codify explicit auto-close rule (Section 2.2). |
+| **7-day human sell approval** | `human_review_hold_days = 7` (ambiguous trigger) | **Block:** Must define exact trigger and approval workflow (Section 2.2). |
+| **Regime gate** | `allowed_entry_regimes = [1, 2]` (bear excluded) | **Verify live:** Check current SPY regime against `BULL_SPREAD_200`, `BEAR_SPREAD_200`, `BEAR_DRAWDOWN_252`, `BULL_MOM_60` **today**. If bear → **strategy flat, no entries**. |
+| **Champion promotion** | Win rate ≥ 0.52, expectancy ≥ +0.15%, DD ≤ 8% | **Block:** No promotion until OOS validation with fixed risk/reward and recalibrated thresholds. |
+
+---
+
+## 5. Live Verification Checklist (Execute Before Any Trade)
+
+> **All items below require live data as of 2026-12-03. Do not proceed without confirmation.**
+
+| Check | Source | Threshold / Action |
+|---|---|---|
+| SPY 200-day spread | Live SPY data | > +2% → bull; < −2% → bear |
+| SPY 252-day drawdown | Live SPY data | < −10% → bear |
+| SPY 60-day momentum | Live SPY data | > +3% → bull |
+| Current regime ID | Derived from above | If 0 (bear) → **no entries allowed** |
+| `beta_90d` for each `DEFAULT_SYMBOLS` | Live price data | All ≤ 0.85? If not → filter or raise cap |
+| Fed funds rate | FRED / Bloomberg | Document level |
+| 10y Treasury yield | Live | Document level |
+| 2y/10y spread | Live | Document level |
+| CPI YoY / Core CPI | BLS | Document level |
+| HY OAS | Bloomberg / FRED | Document level |
+| VIX spot & term | Live | Document level |
+| Market breadth (adv/decl) | Live | Document level |
+
+---
+
+## 6. Required Config Diff (Minimum to Unblock)
+
+```python
+# config/strategy_config.py — PROPOSED CHANGES (choose ONE risk/reward option)
+
+# OPTION A: Tighter stop (preferred for fast-turnover)
+stop_loss_pct: float = 0.0075        # 0.75% stop (was 1.5%)
+target_profit_min: float = 0.010     # 1.0% min target (unchanged)
+target_profit_max: float = 0.015     # 1.5% max target (unchanged)
+
+# OPTION B: Wider target (if strategy mandates 1.5% stop)
+# stop_loss_pct: float = 0.015
+# target_profit_min: float = 0.020   # 2.0% min target
+# target_profit_max: float = 0.040   # 4.0% max target
+
+# UNIFIED HOLD/EXIT RULE (replace both max_auto_hold_hours + human_review_hold_days)
+max_auto_hold_hours: int = 48
+human_review_trigger_days: int = 7
+# RULE: "Auto-close at next open if target not hit within 48h.
+#        If position held ≥ 7 calendar days, ANY sale requires
+#        written human approval with documented rationale."
+
+# REGIME LEAKAGE FIX
+# Drop 'market_regime_id' from FEATURE_COLUMNS in src/ml_pipeline/config.py
+# Compute regime at t-1 only for gating.
+
+# SYMBOL UNIVERSE
+# Add runtime beta filter: beta_90d <= max_beta (0.85) before entry.
+
+# THRESHOLDS — MARK AS UNCALIBRATED UNTIL OOS VALIDATION
+min_entry_probability: float = 0.56        # TODO: recalibrate
+min_challenger_win_rate: float = 0.52      # TODO: recalibrate
+min_challenger_expectancy: float = 0.0015  # TODO: recalibrate after risk/reward fix
+max_allowed_drawdown: float = 0.08         # TODO: validate
+```
+
+---
+
+## 7. Decision: **HOLD — NO LIVE TRADING UNTIL ALL BLOCKING ITEMS RESOLVED**
+
+| Blocking Item | Status | Owner | Deadline |
+|---|---|---|---|
+| Fix risk/reward symmetry (2.1) | ❌ Open | Quant/Strategy | Before next backtest |
+| Codify unambiguous hold/exit rule (2.2) | ❌ Open | Risk/Execution | Before next backtest |
+| Remove regime leakage (2.3) | ❌ Open | ML Engineering | Before retrain |
+| Beta-filter symbol universe (2.4) | ❌ Open | Data/Quant | Before next backtest |
+| Reconcile target definition (2.5) | ❌ Open | ML/Strategy | Before retrain |
+| Recalibrate all thresholds on OOS (2.6) | ❌ Open | Quant | After above fixes |
+| Add `spy_mom_60` + macro features (Section 3) | ❌ Open | Data/ML | Before retrain |
+| Live regime & macro verification (Section 5) | ❌ Open | Risk | Daily pre-market |
+
+**No capital at risk until every ❌ above becomes ✅ with documented evidence.**
