@@ -75,9 +75,10 @@ class AlpacaBarFetcher:
 
     def fetch_bars(self, symbols: list[str], lookback_years: int | None = None) -> pd.DataFrame:
         years = lookback_years or int(os.getenv("LOOKBACK_YEARS", PIPELINE_CFG.default_lookback_years))
+        fetch_symbols = list(dict.fromkeys([*symbols, "SPY"]))
         bridge = AlpacaBridge()
         if bridge.is_configured:
-            df = bridge.fetch_daily_bars(symbols, lookback_years=years)
+            df = bridge.fetch_daily_bars(fetch_symbols, lookback_years=years)
             if not df.empty:
                 return df
-        return generate_synthetic_ohlcv(symbols, lookback_years=years)
+        return generate_synthetic_ohlcv(fetch_symbols, lookback_years=years)
