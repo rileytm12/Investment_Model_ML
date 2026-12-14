@@ -73,12 +73,23 @@ def fetch_historical_data(lookback_years: int | None = None) -> pd.DataFrame:
 class AlpacaBarFetcher:
     """Compatibility wrapper around AlpacaBridge / synthetic OHLCV fallback."""
 
-    def fetch_bars(self, symbols: list[str], lookback_years: int | None = None) -> pd.DataFrame:
+    def fetch_bars(self, symbols: list[str], lookback_years: int | None = None) -> dict[str, pd.DataFrame]:
         years = lookback_years or int(os.getenv("LOOKBACK_YEARS", PIPELINE_CFG.default_lookback_years))
         fetch_symbols = list(dict.fromkeys([*symbols, "SPY"]))
         bridge = AlpacaBridge()
+        df: pd.DataFrame | None = None
         if bridge.is_configured:
-            df = bridge.fetch_daily_bars(fetch_symbols, lookback_years=years)
-            if not df.empty:
-                return df
-        return generate_synthetic_ohlcv(fetch_symbols, lookback_years=years)
+            fetched = bridge.fetch_daily_bars(fetch_symbols, lookback_years=years)
+            if not fetched.empty:
+                df = fetched
+        if df is None or df.empty:
+            df = generate_synthetic_ohlcv(fetch_symbols, lookback_years=years)
+
+        frames: dict[str, pd.DataFrame] = {}
+        for sym, grp in df.groupby("symbol"):
+            sym_df = grp.drop(columns=["symbol"]).copy()
+            if "timestamp" in sym_df.columns:
+                sym_df["timestamp"] = pd.to_datetime(sym_df["timestamp"])
+                sym_df = sym_df.set_index("timestamp")
+            frames[str(sym)] = sym_df.sort_index()
+        return frames
