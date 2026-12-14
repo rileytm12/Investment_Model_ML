@@ -68,3 +68,16 @@ def fetch_historical_data(lookback_years: int | None = None) -> pd.DataFrame:
         flush=True,
     )
     return generate_synthetic_ohlcv(PIPELINE_CFG.universe_symbols, lookback_years=years)
+
+
+class AlpacaBarFetcher:
+    """Compatibility wrapper around AlpacaBridge / synthetic OHLCV fallback."""
+
+    def fetch_bars(self, symbols: list[str], lookback_years: int | None = None) -> pd.DataFrame:
+        years = lookback_years or int(os.getenv("LOOKBACK_YEARS", PIPELINE_CFG.default_lookback_years))
+        bridge = AlpacaBridge()
+        if bridge.is_configured:
+            df = bridge.fetch_daily_bars(symbols, lookback_years=years)
+            if not df.empty:
+                return df
+        return generate_synthetic_ohlcv(symbols, lookback_years=years)
