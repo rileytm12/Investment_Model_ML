@@ -2,8 +2,25 @@
 
 on:
   workflow_dispatch:
+    inputs:
+      llm_provider:
+        description: "LLM provider (openrouter or ollama)"
+        required: false
+        default: "openrouter"
+        type: choice
+        options:
+          - openrouter
+          - ollama
+      ollama_model:
+        description: "Ollama model when llm_provider=ollama"
+        required: false
+        default: "hermes3:8b"
+        type: choice
+        options:
+          - hermes3:8b
+          - nemotron-3-nano
   schedule:
-    - cron: "0 13 * * 1"
+    - cron: "17 22 * * 1-5"
 
 permissions:
   contents: write
@@ -16,24 +33,46 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
       - name: Install dependencies
-        run: pip install langgraph langchain-openai python-dotenv
+        run: |
+          python -m pip install --upgrade pip
+          pip install langgraph langchain-openai langchain-ollama python-dotenv scikit-learn pandas numpy pyarrow
+
+      - name: Fetch latest market data and rebuild ml_splits.npz
+        run: |
+          python -c "from src.ml_pipeline.fetcher import fetch_historical_data; df = fetch_historical_data(); print(f'Fetched {len(df)} rows')"
+          python -m src.ml_pipeline.build_dataset
+
+      - name: Setup Ollama (optional)
+        if: ${{ inputs.llm_provider == 'ollama' }}
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          ollama serve &
+          sleep 5
+          ollama pull "${{ inputs.ollama_model || 'hermes3:8b' }}"
+
       - name: Run crew review
         env:
+          ALLOW_PIPELINE_RUNS: "true"
+          ALLOW_REPO_WRITES: "true"
+          LLM_PROVIDER: ${{ inputs.llm_provider || 'openrouter' }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'openrouter/free' }}
+          OLLAMA_MODEL: ${{ inputs.ollama_model || 'hermes3:8b' }}
         run: python run_crew_graph.py
+
       - name: Commit updated brief to repo
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f reports/investment_crew_brief.md
-          git commit -m "chore: update crew brief [skip ci]" || exit 0
-          git push
+          git add -f reports/
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: daily ML & crew brief" && git push)
+
       - name: Upload crew brief artifact
         uses: actions/upload-artifact@v4
         with:
-          name: investment-crew-brief
-          path: reports/investment_crew_brief.md
+          name: daily-crew-brief
+          path: reports/daily_brief_*.md

@@ -8,6 +8,10 @@ joblib>=1.3.0
 requests>=2.31.0
 
 python-dotenv
+langgraph
+langchain-core
+langchain-openai
+langchain-ollama
 numpy
 pandas
 scikit-learn

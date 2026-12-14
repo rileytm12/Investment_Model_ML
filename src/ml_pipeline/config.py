@@ -1,4 +1,5 @@
 import os
+from dataclasses import dataclass, field
 from pathlib import Path
 
 try:
@@ -67,3 +68,14 @@ FEATURE_COLUMNS = [
 ]
 
 TARGET_COLUMN = "target_rebound"
+
+
+@dataclass(frozen=True)
+class PipelineConfig:
+    default_lookback_years: int = LOOKBACK_YEARS
+    universe_symbols: list[str] = field(default_factory=lambda: DEFAULT_SYMBOLS)
+    benchmark_symbol: str = BENCHMARK_SYMBOL
+
+
+PIPELINE_CFG = PipelineConfig()
+
